@@ -34,6 +34,17 @@
     }
     h1 { margin: 0 0 4px; font-size: 1.35rem; }
     .sub { margin: 0; color: var(--muted); font-size: 0.9rem; }
+    .err-banner {
+      display: none;
+      background: #fef2f2;
+      border: 1px solid #fca5a5;
+      color: #991b1b;
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 0.85rem;
+      white-space: pre-wrap;
+    }
     .tabs {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -180,6 +191,8 @@
       <p class="sub">Journal local · Cardio, Muscu, Natation &amp; Profil corporel</p>
     </header>
 
+    <div class="err-banner" id="err-banner"></div>
+
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="cardio" type="button">Cardio</button>
       <button class="tab" data-tab="muscu" type="button">Muscu</button>
@@ -214,17 +227,27 @@
           Importer JSON
           <input type="file" id="file-import" accept="application/json" style="display:none;" />
         </label>
+        <button class="btn-ghost" id="btn-reset" type="button">Réinitialiser local</button>
       </div>
     </section>
   </div>
 
   <script>
-    const STORAGE_KEY = "sport_tracker_v3";
+    const banner = document.getElementById("err-banner");
+    function showErr(msg) {
+      banner.style.display = "block";
+      banner.textContent = "Erreur JS : " + msg;
+    }
+    window.addEventListener("error", e => showErr(`${e.message} (ligne ${e.lineno || "?"})`));
+    window.addEventListener("unhandledrejection", e => showErr(String(e.reason || e)));
+
+    const STORAGE_KEY = "sport_tracker_v4";
     let activeTab = "cardio";
     let selectedExercise = "";
     let selectedMetric = "weight";
 
     const todayStr = () => new Date().toISOString().slice(0, 10);
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 
     function defaultProfile() {
       return {
@@ -233,13 +256,21 @@
         heightCm: 178,
         weightKg: 75,
         fatPctManual: null,
-        musclePctManual: null
+        muscleUnit: "pct",
+        muscleManual: null
       };
+    }
+
+    function safeStorageGet() {
+      try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
+    }
+    function safeStorageSet(val) {
+      try { localStorage.setItem(STORAGE_KEY, val); } catch (err) { showErr("Stockage local indisponible : " + err.message); }
     }
 
     function loadData() {
       try {
-        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+        const raw = JSON.parse(safeStorageGet() || "{}");
         return {
           cardio: Array.isArray(raw.cardio) ? raw.cardio : [],
           muscu: Array.isArray(raw.muscu) ? raw.muscu : [],
@@ -252,5 +283,444 @@
       }
     }
 
-    let
+    let data = loadData();
+    function saveData() {
+      safeStorageSet(JSON.stringify(data));
+    }
 
+    function parseOptionalNum(val) {
+      if (val === null || val === undefined) return null;
+      const s = String(val).trim().replace(",", ".");
+      if (s === "") return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : null;
+    }
+
+    function computeBodyMetrics(p) {
+      const weight = Number(p.weightKg) || 0;
+      const heightM = (Number(p.heightCm) || 170) / 100;
+      const age = Number(p.age) || 30;
+      const sexFactor = p.sex === "female" ? 0 : 1;
+
+      const bmi = heightM > 0 ? weight / (heightM * heightM) : 0;
+      const estFat = Math.max(4, Math.min(55, 1.2 * bmi + 0.23 * age - 10.8 * sexFactor - 5.4));
+      const hasFatManual = typeof p.fatPctManual === "number" && Number.isFinite(p.fatPctManual);
+      const fatPct = hasFatManual ? p.fatPctManual : estFat;
+
+      const estMusclePct = Math.max(15, Math.min(65, (100 - fatPct) * (p.sex === "female" ? 0.72 : 0.78)));
+      const hasMuscleManual = typeof p.muscleManual === "number" && Number.isFinite(p.muscleManual);
+      let musclePct = estMusclePct;
+      let muscleKg = weight * (musclePct / 100);
+
+      if (hasMuscleManual) {
+        if (p.muscleUnit === "kg") {
+          muscleKg = p.muscleManual;
+          musclePct = weight > 0 ? (muscleKg / weight) * 100 : 0;
+        } else {
+          musclePct = p.muscleManual;
+          muscleKg = weight * (musclePct / 100);
+        }
+      }
+
+      let bmiLabel = "Normal";
+      if (bmi < 18.5) bmiLabel = "Maigreur";
+      else if (bmi >= 30) bmiLabel = "Obésité";
+      else if (bmi >= 25) bmiLabel = "Surpoids";
+
+      return { bmi, bmiLabel, fatPct, hasFatManual, musclePct, muscleKg, hasMuscleManual };
+    }
+
+        function renderForm() {
+      const form = document.getElementById("session-form");
+      const title = document.getElementById("form-title");
+      const p = data.profile;
+
+      if (activeTab === "cardio") {
+        title.textContent = "Nouvelle séance — Cardio";
+        form.innerHTML = `
+          <div class="grid-form">
+            <div class="field"><label>Date</label><input type="date" name="date" value="${todayStr()}" required></div>
+            <div class="field"><label>Activité</label>
+              <select name="activity">
+                <option>Course</option><option>Vélo</option><option>Rameur</option><option>Marche</option>
+              </select>
+            </div>
+            <div class="field"><label>Durée (min)</label><input type="number" step="0.5" min="1" name="duration" placeholder="40" required></div>
+            <div class="field"><label>Distance (km)</label><input type="number" step="0.1" min="0.1" name="distance" placeholder="8.5" required></div>
+            <div class="field full"><label>Note / FC moy (optionnel)</label><input type="text" name="note" placeholder="FC 148 bpm"></div>
+          </div>
+          <button class="btn-primary" type="submit">Enregistrer la séance</button>
+        `;
+      } else if (activeTab === "muscu") {
+        title.textContent = "Nouvelle séance — Muscu";
+        form.innerHTML = `
+          <div class="grid-form">
+            <div class="field"><label>Date</label><input type="date" name="date" value="${todayStr()}" required></div>
+            <div class="field"><label>Exercice</label><input type="text" name="exercise" placeholder="Développé couché" required></div>
+            <div class="field"><label>Séries</label><input type="number" min="1" name="sets" value="4" required></div>
+            <div class="field"><label>Répétitions</label><input type="number" min="1" name="reps" value="10" required></div>
+            <div class="field full"><label>Charge (kg)</label><input type="number" step="0.5" min="0" name="weight" placeholder="70" required></div>
+          </div>
+          <button class="btn-primary" type="submit">Enregistrer la séance</button>
+        `;
+      } else if (activeTab === "natation") {
+        title.textContent = "Nouvelle séance — Natation";
+        form.innerHTML = `
+          <div class="grid-form">
+            <div class="field"><label>Date</label><input type="date" name="date" value="${todayStr()}" required></div>
+            <div class="field"><label>Bassin</label>
+              <select name="pool"><option value="25">25 m</option><option value="50">50 m</option></select>
+            </div>
+            <div class="field"><label>Distance (m)</label><input type="number" step="25" min="25" name="distanceM" placeholder="1500" required></div>
+            <div class="field"><label>Durée (min)</label><input type="number" step="0.5" min="1" name="duration" placeholder="32" required></div>
+            <div class="field full"><label>Nage / Note (optionnel)</label><input type="text" name="note" placeholder="Crawl + dos"></div>
+          </div>
+          <button class="btn-primary" type="submit">Enregistrer la séance</button>
+        `;
+      } else {
+        title.textContent = "Profil corporel (modifiable)";
+        form.innerHTML = `
+          <div class="grid-form">
+            <div class="field"><label>Date de la mesure</label><input type="date" name="date" value="${todayStr()}" required></div>
+            <div class="field"><label>Sexe</label>
+              <select name="sex">
+                <option value="male" ${p.sex === "male" ? "selected" : ""}>Homme</option>
+                <option value="female" ${p.sex === "female" ? "selected" : ""}>Femme</option>
+              </select>
+            </div>
+            <div class="field"><label>Âge (ans)</label><input type="number" min="10" max="110" name="age" value="${p.age}" required></div>
+            <div class="field"><label>Taille (cm)</label><input type="number" min="100" max="240" name="heightCm" value="${p.heightCm}" required></div>
+            <div class="field"><label>Poids (kg)</label><input type="number" step="0.1" min="25" max="260" name="weightKg" value="${p.weightKg}" required></div>
+            <div class="field"><label>Masse grasse (% — auto si vide)</label><input type="text" inputmode="decimal" name="fatPctManual" value="${p.fatPctManual ?? ""}" placeholder="Ex. 16.5"></div>
+            <div class="field"><label>Unité muscle manuel</label>
+              <select name="muscleUnit">
+                <option value="pct" ${p.muscleUnit === "pct" ? "selected" : ""}>Pourcentage (%)</option>
+                <option value="kg" ${p.muscleUnit === "kg" ? "selected" : ""}>Kilogrammes (kg)</option>
+              </select>
+            </div>
+            <div class="field"><label>Muscle manuel (auto si vide)</label><input type="text" inputmode="decimal" name="muscleManual" value="${p.muscleManual ?? ""}" placeholder="Ex. 41.0 ou 31.2"></div>
+          </div>
+          <button class="btn-primary" type="submit">Mettre à jour &amp; enregistrer la mesure</button>
+        `;
+      }
+
+      form.onsubmit = e => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const id = String(Date.now()) + Math.random().toString(36).slice(2, 6);
+
+        if (activeTab === "cardio") {
+          data.cardio.push({
+            id,
+            date: fd.get("date"),
+            activity: fd.get("activity"),
+            duration: Number(fd.get("duration")),
+            distance: Number(fd.get("distance")),
+            note: String(fd.get("note") || "").trim()
+          });
+        } else if (activeTab === "muscu") {
+          const ex = String(fd.get("exercise") || "").trim();
+          selectedExercise = ex;
+          data.muscu.push({
+            id,
+            date: fd.get("date"),
+            exercise: ex,
+            sets: Number(fd.get("sets")),
+            reps: Number(fd.get("reps")),
+            weight: Number(fd.get("weight"))
+          });
+        } else if (activeTab === "natation") {
+          data.natation.push({
+            id,
+            date: fd.get("date"),
+            pool: Number(fd.get("pool")),
+            distanceM: Number(fd.get("distanceM")),
+            duration: Number(fd.get("duration")),
+            note: String(fd.get("note") || "").trim()
+          });
+        } else {
+          data.profile = {
+            sex: fd.get("sex"),
+            age: Number(fd.get("age")),
+            heightCm: Number(fd.get("heightCm")),
+            weightKg: Number(fd.get("weightKg")),
+            fatPctManual: parseOptionalNum(fd.get("fatPctManual")),
+            muscleUnit: fd.get("muscleUnit") === "kg" ? "kg" : "pct",
+            muscleManual: parseOptionalNum(fd.get("muscleManual"))
+          };
+          const m = computeBodyMetrics(data.profile);
+          data.bodyLogs.push({
+            id,
+            date: fd.get("date"),
+            weight: data.profile.weightKg,
+            bmi: Number(m.bmi.toFixed(1)),
+            fatPct: Number(m.fatPct.toFixed(1)),
+            fatSource: m.hasFatManual ? "manuel" : "est.",
+            musclePct: Number(m.musclePct.toFixed(1)),
+            muscleKg: Number(m.muscleKg.toFixed(1)),
+            muscleSource: m.hasMuscleManual ? "manuel" : "est."
+          });
+        }
+        saveData();
+        renderAll();
+      };
+    }
+
+    function buildSvgChart(points, unit) {
+      if (!points.length) {
+        return `<div class="empty">Ajoute au moins une entrée pour afficher la courbe.</div>`;
+      }
+      const w = 660, h = 170, padL = 52, padR = 16, padT = 18, padB = 28;
+      const vals = points.map(p => p.val);
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = max - min || 1;
+
+      const coords = points.map((p, i) => {
+        const x = points.length === 1
+          ? (padL + w - padR) / 2
+          : padL + (i / (points.length - 1)) * (w - padL - padR);
+        const y = h - padB - ((p.val - min) / span) * (h - padT - padB);
+        return { ...p, x, y };
+      });
+
+      const polyline = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+      const dots = coords.map(c => `
+        <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4" fill="#0284c7" />
+        <text x="${c.x.toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" fill="#475569">${esc(c.label)}</text>
+      `).join("");
+
+      return `
+        <svg viewBox="0 0 ${w} ${h}" aria-label="Graphique de progression">
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#cbd5e1" />
+          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#cbd5e1" />
+          <text x="6" y="${padT + 4}" font-size="10" fill="#475569">${max.toFixed(1)}${esc(unit)}</text>
+          <text x="6" y="${h - padB}" font-size="10" fill="#475569">${min.toFixed(1)}${esc(unit)}</text>
+          <polyline fill="none" stroke="#0284c7" stroke-width="2.5" points="${polyline}" />
+          ${dots}
+        </svg>
+      `;
+    }
+
+    function renderAll() {
+      document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === activeTab));
+      const kpisEl = document.getElementById("kpis");
+      const toolbarWrap = document.getElementById("toolbar-wrap");
+      const toolbarLabel = document.getElementById("toolbar-label");
+      const toolbarSel = document.getElementById("toolbar-select");
+      const chartWrap = document.getElementById("chart-wrap");
+      const disclaimerWrap = document.getElementById("disclaimer-wrap");
+      const histTitle = document.getElementById("history-title");
+      const listEl = document.getElementById("history-list");
+
+      disclaimerWrap.innerHTML = "";
+
+      if (activeTab === "profil") {
+        const m = computeBodyMetrics(data.profile);
+        const logs = [...data.bodyLogs].sort((a, b) => a.date.localeCompare(b.date));
+        kpisEl.className = "kpis cols-4";
+        kpisEl.innerHTML = `
+          <div class="kpi"><div class="kpi-label">Poids</div><div class="kpi-val">${data.profile.weightKg} kg</div><div class="kpi-sub">${data.profile.heightCm} cm · ${data.profile.age} a</div></div>
+          <div class="kpi"><div class="kpi-label">IMC</div><div class="kpi-val">${m.bmi.toFixed(1)}</div><div class="kpi-sub">${m.bmiLabel}</div></div>
+          <div class="kpi"><div class="kpi-label">Masse grasse</div><div class="kpi-val">${m.fatPct.toFixed(1)} %</div><div class="kpi-sub">${m.hasFatManual ? "Manuel" : "Estimé"}</div></div>
+          <div class="kpi"><div class="kpi-label">Muscle</div><div class="kpi-val">${m.muscleKg.toFixed(1)} kg</div><div class="kpi-sub">${m.musclePct.toFixed(1)} % · ${m.hasMuscleManual ? "Manuel" : "Estimé"}</div></div>
+        `;
+        toolbarWrap.style.display = logs.length ? "flex" : "none";
+        toolbarLabel.textContent = "Courbe profil :";
+        toolbarSel.innerHTML = `
+          <option value="weight" ${selectedMetric === "weight" ? "selected" : ""}>Poids (kg)</option>
+          <option value="bmi" ${selectedMetric === "bmi" ? "selected" : ""}>IMC</option>
+          <option value="fatPct" ${selectedMetric === "fatPct" ? "selected" : ""}>Masse grasse (%)</option>
+          <option value="muscleKg" ${selectedMetric === "muscleKg" ? "selected" : ""}>Muscle (kg)</option>
+          <option value="musclePct" ${selectedMetric === "musclePct" ? "selected" : ""}>Muscle (%)</option>
+        `;
+        const metricMeta = {
+          weight: { key: "weight", unit: " kg" },
+          bmi: { key: "bmi", unit: "" },
+          fatPct: { key: "fatPct", unit: "%" },
+          muscleKg: { key: "muscleKg", unit: " kg" },
+          musclePct: { key: "musclePct", unit: "%" }
+        }[selectedMetric] || { key: "weight", unit: " kg" };
+
+        chartWrap.innerHTML = buildSvgChart(
+          logs.slice(-15).map(r => ({ label: r.date.slice(5), val: Number(r[metricMeta.key] ?? 0) })),
+          metricMeta.unit
+        );
+        disclaimerWrap.innerHTML = `<div class="note-box">Saisis tes valeurs en % ou en kg (ou laisse vide pour l'estimation auto).</div>`;
+        histTitle.textContent = "Historique du profil";
+
+        const descLogs = [...logs].reverse();
+        if (!descLogs.length) {
+          listEl.innerHTML = `<div class="empty">Valide le profil ci-dessus pour enregistrer une première mesure.</div>`;
+          return;
+        }
+        listEl.innerHTML = descLogs.map(r => `
+          <div class="item">
+            <div>
+              <div class="item-title">${esc(r.weight)} kg · IMC ${esc(r.bmi)}</div>
+              <div class="item-meta">${esc(r.date)} · MG ${esc(r.fatPct)}% (${esc(r.fatSource || "est.")}) · Muscle ${esc(r.muscleKg)} kg / ${esc(r.musclePct ?? "—")}%</div>
+            </div>
+            <div class="item-right">
+              <button class="del" data-id="${esc(r.id)}" type="button">✕</button>
+            </div>
+          </div>
+        `).join("");
+        listEl.querySelectorAll(".del").forEach(btn => {
+          btn.onclick = () => {
+            data.bodyLogs = data.bodyLogs.filter(x => x.id !== btn.dataset.id);
+            saveData();
+            renderAll();
+          };
+        });
+        return;
+      }
+
+      const rows = [...data[activeTab]].sort((a, b) => a.date.localeCompare(b.date));
+      kpisEl.className = "kpis cols-3";
+      histTitle.textContent = "Historique";
+      toolbarWrap.style.display = activeTab === "muscu" && rows.length ? "flex" : "none";
+
+      if (activeTab === "cardio") {
+        const totalKm = rows.reduce((s, r) => s + r.distance, 0);
+        const avgSpeed = rows.length
+          ? rows.reduce((s, r) => s + (r.distance / Math.max(0.1, r.duration / 60)), 0) / rows.length
+          : 0;
+        kpisEl.innerHTML = `
+          <div class="kpi"><div class="kpi-label">Séances</div><div class="kpi-val">${rows.length}</div></div>
+          <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalKm.toFixed(1)} km</div></div>
+          <div class="kpi"><div class="kpi-label">Vitesse moy.</div><div class="kpi-val">${avgSpeed.toFixed(1)} km/h</div></div>
+        `;
+        chartWrap.innerHTML = buildSvgChart(rows.slice(-12).map(r => ({ label: r.date.slice(5), val: r.distance })), " km");
+      } else if (activeTab === "muscu") {
+        const exercises = [...new Set(rows.map(r => r.exercise))];
+        if (!exercises.includes(selectedExercise)) selectedExercise = exercises[0] || "";
+        toolbarLabel.textContent = "Exercice suivi :";
+        toolbarSel.innerHTML = exercises.map(e => `<option value="${esc(e)}" ${e === selectedExercise ? "selected" : ""}>${esc(e)}</option>`).join("");
+        const exRows = rows.filter(r => r.exercise === selectedExercise);
+        const maxWeight = exRows.length ? Math.max(...exRows.map(r => r.weight)) : 0;
+        const totalVol = rows.reduce((s, r) => s + r.sets * r.reps * r.weight, 0);
+        kpisEl.innerHTML = `
+          <div class="kpi"><div class="kpi-label">Séances</div><div class="kpi-val">${rows.length}</div></div>
+          <div class="kpi"><div class="kpi-label">Max (${esc(selectedExercise || "—")})</div><div class="kpi-val">${maxWeight} kg</div></div>
+          <div class="kpi"><div class="kpi-label">Volume total</div><div class="kpi-val">${Math.round(totalVol)} kg</div></div>
+        `;
+        chartWrap.innerHTML = buildSvgChart(exRows.slice(-12).map(r => ({ label: r.date.slice(5), val: r.weight })), " kg");
+      } else {
+        const totalM = rows.reduce((s, r) => s + r.distanceM, 0);
+        const avgPace = rows.length
+          ? rows.reduce((s, r) => s + (r.duration / Math.max(0.1, r.distanceM / 100)), 0) / rows.length
+          : 0;
+        kpisEl.innerHTML = `
+          <div class="kpi"><div class="kpi-label">Séances</div><div class="kpi-val">${rows.length}</div></div>
+          <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
+          <div class="kpi"><div class="kpi-label">Allure moy.</div><div class="kpi-val">${avgPace.toFixed(2)}'/100m</div></div>
+        `;
+        chartWrap.innerHTML = buildSvgChart(rows.slice(-12).map(r => ({ label: r.date.slice(5), val: r.distanceM })), " m");
+      }
+
+      const descRows = [...rows].reverse();
+      if (!descRows.length) {
+        listEl.innerHTML = `<div class="empty">Aucune séance enregistrée dans cet onglet.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = descRows.map(r => {
+        let title = "", meta = "", pill = "";
+        if (activeTab === "cardio") {
+          const speed = (r.distance / Math.max(0.1, r.duration / 60)).toFixed(1);
+          title = `${esc(r.activity)} · ${esc(r.distance)} km`;
+          meta = `${esc(r.date)} · ${esc(r.duration)} min${r.note ? ` · ${esc(r.note)}` : ""}`;
+          pill = `${speed} km/h`;
+        } else if (activeTab === "muscu") {
+          const vol = Math.round(r.sets * r.reps * r.weight);
+          title = `${esc(r.exercise)} · ${esc(r.weight)} kg`;
+          meta = `${esc(r.date)} · ${esc(r.sets)}×${esc(r.reps)}`;
+          pill = `Vol. ${vol}`;
+        } else {
+          const pace = (r.duration / Math.max(0.1, r.distanceM / 100)).toFixed(2);
+          title = `Natation · ${esc(r.distanceM)} m`;
+          meta = `${esc(r.date)} · ${esc(r.duration)} min · Bassin ${esc(r.pool)} m${r.note ? ` · ${esc(r.note)}` : ""}`;
+          pill = `${pace}'/100m`;
+        }
+        return `
+          <div class="item">
+            <div>
+              <div class="item-title">${title}</div>
+              <div class="item-meta">${meta}</div>
+            </div>
+            <div class="item-right">
+              <span class="pill">${pill}</span>
+              <button class="del" data-id="${esc(r.id)}" type="button">✕</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      listEl.querySelectorAll(".del").forEach(btn => {
+        btn.onclick = () => {
+          data[activeTab] = data[activeTab].filter(x => x.id !== btn.dataset.id);
+          saveData();
+          renderAll();
+        };
+      });
+    }
+
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.onclick = () => {
+        activeTab = btn.dataset.tab;
+        renderForm();
+        renderAll();
+      };
+    });
+
+    document.getElementById("toolbar-select").onchange = e => {
+      if (activeTab === "profil") selectedMetric = e.target.value;
+      else selectedExercise = e.target.value;
+      renderAll();
+    };
+
+    document.getElementById("btn-export").onclick = () => {
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `suivi-sport-${todayStr()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
+    document.getElementById("file-import").onchange = async e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        data = {
+          cardio: Array.isArray(parsed.cardio) ? parsed.cardio : [],
+          muscu: Array.isArray(parsed.muscu) ? parsed.muscu : [],
+          natation: Array.isArray(parsed.natation) ? parsed.natation : [],
+          bodyLogs: Array.isArray(parsed.bodyLogs) ? parsed.bodyLogs : [],
+          profile: { ...defaultProfile(), ...(parsed.profile || {}) }
+        };
+        saveData();
+        renderForm();
+        renderAll();
+      } catch {
+        alert("Fichier JSON invalide.");
+      }
+    };
+
+    document.getElementById("btn-reset").onclick = () => {
+      if (!confirm("Effacer toutes les données locales de cet appareil ?")) return;
+      data = { cardio: [], muscu: [], natation: [], bodyLogs: [], profile: defaultProfile() };
+      saveData();
+      renderForm();
+      renderAll();
+    };
+
+    renderForm();
+    renderAll();
+  </script>
+</body>
+</html>
+
+       
