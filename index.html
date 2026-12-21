@@ -286,25 +286,21 @@
     .kpi-sub { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
     .app svg.line-chart {
       width: 100%;
-      height: 190px;
+      height: 196px;
       display: block;
       background: #f8fafc;
       border: 1px solid #e2e8f0;
       border-radius: 12px;
     }
-    .chart-legend {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
+    .chart-dot { cursor: pointer; }
+    .chart-inspector {
       margin-top: 8px;
-    }
-    .legend-chip {
-      font-size: 0.75rem;
-      background: #f1f5f9;
-      color: #334155;
-      border: 1px solid #e2e8f0;
-      border-radius: 999px;
-      padding: 3px 8px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      color: var(--accent-dark);
+      font-size: 0.84rem;
       font-weight: 600;
     }
     .toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -332,6 +328,7 @@
       white-space: nowrap;
     }
     .pill-ok { background: var(--ok-soft); color: var(--ok); }
+    .pill-warn { background: #fef3c7; color: #92400e; }
     .del {
       border: 1px solid #fecaca;
       background: #fff;
@@ -379,7 +376,7 @@
   <div class="app">
     <header>
       <h1>Suivi sportif</h1>
-      <p class="sub">Séances en direct · Templates · Charges réelles · Données locales</p>
+      <p class="sub">Séances en direct · Templates · Charges réelles · Journal unifié</p>
     </header>
 
     <div class="upd-banner" id="upd-banner">
@@ -527,10 +524,14 @@
     let activeCardioSession = null;
     let selectedExerciseStats = EXERCISE_CATALOG[0][0];
     let selectedProfileMetric = "weight";
-    let profileDiscipline = "muscu"; // "muscu" | "cardio" | "natation"
+    let profileDiscipline = "muscu";
+    let includeBwEstimate = false; // point 4 : charge saisie par défaut
     let cardioFilterMode = "ALL";
     let cardioProfileMetric = "distanceKm";
     let natationProfileMetric = "distanceM";
+    let journalFilter = "all"; // "all" | "muscu" | "cardio" | "natation"
+    let journalSearch = "";
+    let chartFocus = { scope: null, idx: -1 };
     let restMonitorEnabled = false;
     let restEndAt = 0;
 
@@ -570,10 +571,17 @@
       return "Pecs";
     }
 
-    function entryEffectiveWeight(entry, profileWeightKg) {
-      const bw = Number(profileWeightKg) || 75;
+    // Point 4 : charge saisie (brute) par défaut, ou estimation PDC si activé
+    function entryChartWeight(entry, profileWeightKg, withBwEst) {
       const extra = Number(entry.weight) || 0;
-      return entry.bodyweight ? bw * 0.65 + extra : extra;
+      if (!entry.bodyweight) return extra;
+      if (!withBwEst) return extra;
+      const bw = Number(profileWeightKg) || 75;
+      return bw * 0.65 + extra;
+    }
+
+    function entryEffectiveWeight(entry, profileWeightKg) {
+      return entryChartWeight(entry, profileWeightKg, true);
     }
 
     function formatEntryLoad(entry) {
@@ -621,21 +629,62 @@
       return Math.round(met * (Number(weightKg) || 75) * (durationMin / 60));
     }
 
-    function getAllExercisesHistory() {
+    // Point 3 : regroupement par bloc/séance (1 point par sessionId ou date+exo)
+    function getGroupedExerciseHistory() {
       const map = new Map();
-      data.muscuSessions.forEach(sess => {
+      data.muscuSessions.forEach((sess, sIdx) => {
+        const byExo = new Map();
         (sess.entries || []).forEach(e => {
-          if (!map.has(e.exercise)) map.set(e.exercise, []);
-          const effW = entryEffectiveWeight(e, data.profile.weightKg);
-          map.get(e.exercise).push({
+          const name = e.exercise;
+          if (!byExo.has(name)) byExo.set(name, []);
+          byExo.get(name).push(e);
+        });
+        byExo.forEach((entries, exoName) => {
+          if (!map.has(exoName)) map.set(exoName, []);
+          const sets = entries.reduce((s, e) => s + (Number(e.sets) || 0), 0);
+          const repsTotal = entries.reduce((s, e) => s + (Number(e.sets) || 0) * (Number(e.reps) || 0), 0);
+          const avgReps = sets > 0 ? Math.round(repsTotal / sets) : 0;
+          const loads = entries.map(e => entryChartWeight(e, data.profile.weightKg, includeBwEstimate));
+          const maxLoad = loads.length ? Math.max(...loads) : 0;
+          const effLoads = entries.map(e => entryEffectiveWeight(e, data.profile.weightKg));
+          const volume = entries.reduce((s, e, i) => s + (Number(e.sets) || 0) * (Number(e.reps) || 0) * effLoads[i], 0);
+          const e1rm = entries.reduce((m, e, i) => Math.max(m, estimateE1RM(effLoads[i], e.reps)), 0);
+          const hasBw = entries.some(e => !!e.bodyweight);
+          const repsList = entries.map(e => `${e.sets}×${e.reps}`).join(" + ");
+
+          const prevList = map.get(exoName);
+          const prev = prevList[prevList.length - 1];
+          let deltaLabel = "—";
+          let deltaKind = "flat";
+          if (prev) {
+            const diff = Number((maxLoad - prev.weight).toFixed(1));
+            if (Math.abs(diff) >= 0.5) {
+              deltaLabel = `${diff > 0 ? "+" : ""}${diff} kg`;
+              deltaKind = diff > 0 ? "up" : "down";
+            } else if (repsTotal > prev.repsTotal) {
+              deltaLabel = `reps +${repsTotal - prev.repsTotal}`;
+              deltaKind = "up";
+            } else if (repsTotal < prev.repsTotal) {
+              deltaLabel = `reps ${repsTotal - prev.repsTotal}`;
+              deltaKind = "down";
+            } else {
+              deltaLabel = "=";
+            }
+          }
+
+          prevList.push({
+            sessionId: sess.id || String(sIdx),
             date: sess.date,
-            sets: Number(e.sets) || 0,
-            reps: Number(e.reps) || 0,
-            weight: effW,
-            rawWeight: Number(e.weight) || 0,
-            bodyweight: !!e.bodyweight,
-            volume: (Number(e.sets) || 0) * (Number(e.reps) || 0) * effW,
-            e1rm: estimateE1RM(effW, e.reps)
+            sets,
+            reps: avgReps,
+            repsTotal,
+            repsLabel: repsList,
+            weight: maxLoad,
+            bodyweight: hasBw,
+            volume,
+            e1rm,
+            deltaLabel,
+            deltaKind
           });
         });
       });
@@ -670,41 +719,61 @@
       } catch {}
     }
 
+    // Point 1 : graphique double lecture (barres de volume en fond + ligne nette + inspection au clic)
     function buildSvgChart(points, unit, opts = {}) {
       if (!points.length) return `<div class="empty">Aucune donnée pour tracer la courbe.</div>`;
-      const showTag = !!opts.showTag;
-      const w = 680, h = 190, padL = 56, padR = 20, padT = 26, padB = 30;
+      const scope = opts.scope || "default";
+      const w = 680, h = 196, padL = 56, padR = 20, padT = 22, padB = 30;
       const vals = points.map(p => Number(p.val) || 0);
       const min = Math.min(...vals);
       const max = Math.max(...vals);
       const span = max - min || 1;
+      const vols = points.map(p => Number(p.barVal) || 0);
+      const maxVol = Math.max(...vols, 1);
+
+      const focusedIdx = chartFocus.scope === scope && chartFocus.idx >= 0 && chartFocus.idx < points.length
+        ? chartFocus.idx
+        : points.length - 1;
+
       const coords = points.map((p, i) => ({
         ...p,
+        idx: i,
         x: points.length === 1 ? (padL + w - padR) / 2 : padL + (i / (points.length - 1)) * (w - padL - padR),
-        y: h - padB - ((Number(p.val) - min) / span) * (h - padT - padB)
+        y: h - padB - ((Number(p.val) - min) / span) * (h - padT - padB),
+        barH: ((Number(p.barVal) || 0) / maxVol) * (h - padT - padB) * 0.65
       }));
+
+      const bars = coords.map(c => {
+        if (!c.barH) return "";
+        const bw = Math.min(28, Math.max(8, ((w - padL - padR) / Math.max(coords.length, 1)) * 0.55));
+        return `<rect x="${(c.x - bw / 2).toFixed(1)}" y="${(h - padB - c.barH).toFixed(1)}" width="${bw.toFixed(1)}" height="${c.barH.toFixed(1)}" rx="3" fill="#bae6fd" opacity="0.55" />`;
+      }).join("");
+
       const poly = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
       const dots = coords.map(c => {
-        const tagY = Math.max(14, c.y - 10);
+        const active = c.idx === focusedIdx;
         return `
-          <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.5" fill="#0284c7" />
-          ${showTag && c.tag ? `<text x="${c.x.toFixed(1)}" y="${tagY.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0369a1">${esc(c.tag)}</text>` : ""}
-          <text x="${c.x.toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="10" fill="#475569">${esc(c.label)}</text>
+          <circle class="chart-dot" data-scope="${esc(scope)}" data-idx="${c.idx}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 6.5 : 4.5}" fill="${active ? "#0369a1" : "#0284c7"}" stroke="#ffffff" stroke-width="1.5" />
+          <text x="${c.x.toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="10" fill="${active ? "#0f172a" : "#475569"}" font-weight="${active ? "700" : "400"}">${esc(c.label)}</text>
         `;
       }).join("");
-      const legendHtml = showTag
-        ? `<div class="chart-legend">${coords.map(c => `<span class="legend-chip">${esc(c.label)} : ${Number(c.val).toFixed(1)}${esc(unit)}${c.tag ? ` (${esc(c.tag)})` : ""}</span>`).join("")}</div>`
+
+      const activePt = coords[focusedIdx];
+      const inspectorHtml = activePt
+        ? `<div class="chart-inspector">${esc(activePt.detail || `${activePt.label} : ${Number(activePt.val).toFixed(1)}${unit}`)}</div>`
         : "";
+
       return `
         <svg class="line-chart" viewBox="0 0 ${w} ${h}">
           <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#cbd5e1" />
           <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#cbd5e1" />
           <text x="6" y="${padT + 4}" font-size="10" fill="#475569">${max.toFixed(1)}${esc(unit)}</text>
           <text x="6" y="${h - padB}" font-size="10" fill="#475569">${min.toFixed(1)}${esc(unit)}</text>
+          ${bars}
           <polyline fill="none" stroke="#0284c7" stroke-width="2.5" points="${poly}" />
           ${dots}
         </svg>
-        ${legendHtml}
+        ${inspectorHtml}
       `;
     }
 
@@ -765,9 +834,8 @@
         const rows = histMap.get(inputEl.value.trim());
         if (!rows || !rows.length) { hintEl.style.display = "none"; return; }
         const last = rows[rows.length - 1];
-        const e1rm = estimateE1RM(last.weight, last.reps);
         hintEl.style.display = "block";
-        hintEl.textContent = `Dernière fois (${last.date}) : ${last.sets}×${last.reps} · ${last.bodyweight ? `PDC + ${last.rawWeight} kg` : `${last.rawWeight} kg`} · 1RM est. ${e1rm.toFixed(1)} kg`;
+        hintEl.textContent = `Dernière fois (${last.date}) : ${last.repsLabel} · ${last.weight.toFixed(1)} kg · 1RM est. ${last.e1rm.toFixed(1)} kg · ${last.deltaLabel}`;
       };
 
       const applyBw = bw => {
@@ -801,7 +869,7 @@
     }
 
     function renderMuscuView(container) {
-      const histMap = getAllExercisesHistory();
+      const histMap = getGroupedExerciseHistory();
       const totalVolAll = data.muscuSessions.reduce((s, x) => s + (x.totalVolume || 0), 0);
       const totalCalAll = data.muscuSessions.reduce((s, x) => s + (x.caloriesEst || 0), 0);
 
@@ -1220,7 +1288,12 @@
         </section>
         <section class="card">
           <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
-          ${buildSvgChart(data.natation.slice(-12).map(r => ({ label: r.date.slice(5), val: r.distanceM })), " m")}
+          ${buildSvgChart(data.natation.slice(-12).map(r => ({
+            label: r.date.slice(5),
+            val: r.distanceM,
+            barVal: r.duration,
+            detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
+          })), " m", { scope: "nat-tab" })}
           <div class="list" style="margin-top:12px;">
             ${[...data.natation].reverse().map(r => `<div class="item"><div><strong>${r.distanceM} m</strong><div class="item-meta">${esc(r.date)} · ${r.duration} min</div></div><button class="del del-nat" data-id="${esc(r.id)}" type="button">✕</button></div>`).join("") || `<div class="empty">Aucune séance.</div>`}
           </div>
@@ -1244,21 +1317,34 @@
         const exo1rm = exoRows.length ? Math.max(...exoRows.map(r => r.e1rm)) : 0;
         const exoVol = exoRows.reduce((s, r) => s + r.volume, 0);
         const lastRow = exoRows[exoRows.length - 1];
+        const deltaClass = lastRow?.deltaKind === "up" ? "pill-ok" : lastRow?.deltaKind === "down" ? "pill-warn" : "pill";
         return `
-          <h2>Suivi par exercice (charge utilisée)</h2>
+          <div class="row-between">
+            <h2 style="margin:0;">Suivi par exercice (charge utilisée)</h2>
+            ${lastRow ? `<span class="pill ${deltaClass}">vs préc. : ${esc(lastRow.deltaLabel)}</span>` : ""}
+          </div>
           <div class="toolbar">
             <select id="stats-exo-select" style="max-width:340px;">
               ${exoNames.map(n => `<option value="${esc(n)}" ${n===selectedExerciseStats?"selected":""}>${esc(n)}</option>`).join("") || `<option value="">Aucun</option>`}
             </select>
+            <label class="check-row" style="padding:7px 10px;">
+              <input type="checkbox" id="toggle-bw-est" ${includeBwEstimate ? "checked" : ""} />
+              <span>Inclure estimation PDC</span>
+            </label>
           </div>
           ${exoNames.length ? `
             <div class="kpis cols-4">
-              <div class="kpi"><div class="kpi-label">Dernière charge</div><div class="kpi-val">${lastRow ? lastRow.weight.toFixed(1) : "0.0"} kg</div><div class="kpi-sub">${lastRow ? `${lastRow.sets}×${lastRow.reps}` : "—"}</div></div>
+              <div class="kpi"><div class="kpi-label">Dernière charge</div><div class="kpi-val">${lastRow ? lastRow.weight.toFixed(1) : "0.0"} kg</div><div class="kpi-sub">${lastRow ? esc(lastRow.repsLabel) : "—"}</div></div>
               <div class="kpi"><div class="kpi-label">Charge max</div><div class="kpi-val">${exoMax.toFixed(1)} kg</div></div>
               <div class="kpi"><div class="kpi-label">1RM max (indic.)</div><div class="kpi-val">${exo1rm.toFixed(1)} kg</div></div>
               <div class="kpi"><div class="kpi-label">Volume</div><div class="kpi-val">${Math.round(exoVol)} kg</div></div>
             </div>
-            ${buildSvgChart(exoRows.slice(-12).map(r => ({ label: r.date.slice(5), val: r.weight, tag: `${r.sets}×${r.reps}` })), " kg", { showTag: true })}
+            ${buildSvgChart(exoRows.slice(-12).map(r => ({
+              label: r.date.slice(5),
+              val: r.weight,
+              barVal: r.volume,
+              detail: `${r.date} · ${r.weight.toFixed(1)} kg · ${r.repsLabel} · Vol ${Math.round(r.volume)} kg · 1RM ~${r.e1rm.toFixed(1)} kg · ${r.deltaLabel}`
+            })), " kg", { scope: "prof-muscu" })}
           ` : `<div class="empty">Termine une séance Muscu pour voir les stats.</div>`}
         `;
       }
@@ -1295,7 +1381,12 @@
               <div class="kpi"><div class="kpi-label">Distance</div><div class="kpi-val">${totalKm.toFixed(1)} km</div></div>
               <div class="kpi"><div class="kpi-label">Durée / Cal</div><div class="kpi-val">${Math.round(totalMin)} min</div><div class="kpi-sub">~${totalCal} kcal</div></div>
             </div>
-            ${buildSvgChart(filtered.slice(-12).map(s => ({ label: s.date.slice(5), val: cfg.fn(s), tag: s.mode })), cfg.unit, { showTag: true })}
+            ${buildSvgChart(filtered.slice(-12).map(s => ({
+              label: s.date.slice(5),
+              val: cfg.fn(s),
+              barVal: s.caloriesEst || 0,
+              detail: `${s.date} · ${s.mode} · ${s.distanceKm} km · ${s.speedKmh} km/h · ~${s.caloriesEst} kcal`
+            })), cfg.unit, { scope: "prof-cardio" })}
           ` : `<div class="empty">Aucune séance Cardio enregistrée.</div>`}
         `;
       }
@@ -1324,8 +1415,72 @@
             <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
             <div class="kpi"><div class="kpi-label">Temps total</div><div class="kpi-val">${totalMin.toFixed(1)} min</div></div>
           </div>
-          ${buildSvgChart(rows.slice(-12).map(r => ({ label: r.date.slice(5), val: cfg.fn(r), tag: `${r.distanceM}m` })), cfg.unit, { showTag: true })}
+          ${buildSvgChart(rows.slice(-12).map(r => ({
+            label: r.date.slice(5),
+            val: cfg.fn(r),
+            barVal: r.duration || 0,
+            detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
+          })), cfg.unit, { scope: "prof-nat" })}
         ` : `<div class="empty">Aucune séance Natation enregistrée.</div>`}
+      `;
+    }
+
+    // Point 5 : journal unifié filtrable (Muscu + Cardio + Natation)
+    function renderUnifiedJournalSection() {
+      const unified = [
+        ...data.muscuSessions.map(s => ({
+          kind: "muscu",
+          badge: "Muscu",
+          date: s.date,
+          title: `${s.entries.length} exo · ${Math.round(s.totalVolume || 0)} kg`,
+          meta: `${formatDuration(s.durationSec)} · ~${s.caloriesEst || 0} kcal · ${(s.entries || []).map(e => e.exercise).join(", ")}`
+        })),
+        ...data.cardioSessions.map(s => ({
+          kind: "cardio",
+          badge: "Cardio",
+          date: s.date,
+          title: `${s.mode} · ${s.distanceKm} km · ${s.speedKmh} km/h`,
+          meta: `${formatDuration(s.durationSec)} · ~${s.caloriesEst || 0} kcal`
+        })),
+        ...data.natation.map(r => ({
+          kind: "natation",
+          badge: "Natation",
+          date: r.date,
+          title: `${r.distanceM} m · Bassin ${r.pool || 25}m`,
+          meta: `${r.duration} min`
+        }))
+      ].sort((a, b) => b.date.localeCompare(a.date));
+
+      const q = journalSearch.trim().toLowerCase();
+      const filtered = unified.filter(item => {
+        if (journalFilter !== "all" && item.kind !== journalFilter) return false;
+        if (!q) return true;
+        return item.title.toLowerCase().includes(q) || item.meta.toLowerCase().includes(q) || item.date.includes(q);
+      });
+
+      return `
+        <section class="card">
+          <h2>Journal unifié</h2>
+          <div class="seg-row" role="group" aria-label="Filtre journal">
+            <button type="button" class="seg-btn ${journalFilter==="all"?"active":""}" data-jfilter="all">Tout (${unified.length})</button>
+            <button type="button" class="seg-btn ${journalFilter==="muscu"?"active":""}" data-jfilter="muscu">Muscu</button>
+            <button type="button" class="seg-btn ${journalFilter==="cardio"?"active":""}" data-jfilter="cardio">Cardio</button>
+            <button type="button" class="seg-btn ${journalFilter==="natation"?"active":""}" data-jfilter="natation">Natation</button>
+          </div>
+          <div class="toolbar">
+            <input type="search" id="journal-search" value="${esc(journalSearch)}" placeholder="Filtrer par exercice, support ou date..." />
+          </div>
+          <div class="list">
+            ${filtered.length ? filtered.slice(0, 25).map(item => `
+              <div class="item">
+                <div>
+                  <div class="item-title"><span class="search-cat">${esc(item.badge)}</span> ${esc(item.date)} · ${esc(item.title)}</div>
+                  <div class="item-meta">${esc(item.meta)}</div>
+                </div>
+              </div>
+            `).join("") : `<div class="empty">Aucune activité correspondante.</div>`}
+          </div>
+        </section>
       `;
     }
 
@@ -1333,7 +1488,7 @@
       const p = data.profile;
       const m = computeBodyMetrics(p);
       const logs = [...data.bodyLogs].sort((a, b) => a.date.localeCompare(b.date));
-      const histMap = getAllExercisesHistory();
+      const histMap = getGroupedExerciseHistory();
       const exoNames = [...histMap.keys()];
       if (exoNames.length && !histMap.has(selectedExerciseStats)) selectedExerciseStats = exoNames[0];
       const metricMap = { weight: { key: "weight", unit: " kg" }, bmi: { key: "bmi", unit: "" }, fatPct: { key: "fatPct", unit: "%" }, muscleKg: { key: "muscleKg", unit: " kg" }, musclePct: { key: "musclePct", unit: "%" } };
@@ -1373,7 +1528,12 @@
               <option value="musclePct" ${selectedProfileMetric==="musclePct"?"selected":""}>Muscle (%)</option>
             </select>
           </div>
-          ${buildSvgChart(logs.slice(-15).map(r => ({ label: r.date.slice(5), val: Number(r[curMeta.key] ?? 0) })), curMeta.unit)}
+          ${buildSvgChart(logs.slice(-15).map(r => ({
+            label: r.date.slice(5),
+            val: Number(r[curMeta.key] ?? 0),
+            barVal: 0,
+            detail: `${r.date} · ${Number(r[curMeta.key] ?? 0).toFixed(1)}${curMeta.unit}`
+          })), curMeta.unit, { scope: "prof-body" })}
         </section>
 
         <section class="card">
@@ -1384,10 +1544,23 @@
           </div>
           ${renderDisciplineStatsSection(histMap, exoNames)}
         </section>
+
+        ${renderUnifiedJournalSection()}
       `;
 
       container.querySelectorAll(".seg-btn[data-disc]").forEach(btn => {
-        btn.onclick = () => { profileDiscipline = btn.dataset.disc; renderView(); };
+        btn.onclick = () => { profileDiscipline = btn.dataset.disc; chartFocus = { scope: null, idx: -1 }; renderView(); };
+      });
+      container.querySelectorAll(".seg-btn[data-jfilter]").forEach(btn => {
+        btn.onclick = () => { journalFilter = btn.dataset.jfilter; renderView(); };
+      });
+      document.getElementById("journal-search")?.addEventListener("input", e => {
+        journalSearch = e.target.value;
+        renderView();
+      });
+      document.getElementById("toggle-bw-est")?.addEventListener("change", e => {
+        includeBwEstimate = e.target.checked;
+        renderView();
       });
       document.getElementById("profile-form").onsubmit = e => {
         e.preventDefault();
@@ -1398,10 +1571,19 @@
         saveData(); renderView();
       };
       document.getElementById("prof-metric").onchange = e => { selectedProfileMetric = e.target.value; renderView(); };
-      document.getElementById("stats-exo-select")?.addEventListener("change", e => { selectedExerciseStats = e.target.value; renderView(); });
+      document.getElementById("stats-exo-select")?.addEventListener("change", e => { selectedExerciseStats = e.target.value; chartFocus = { scope: null, idx: -1 }; renderView(); });
       document.getElementById("stats-cardio-mode")?.addEventListener("change", e => { cardioFilterMode = e.target.value; renderView(); });
       document.getElementById("stats-cardio-metric")?.addEventListener("change", e => { cardioProfileMetric = e.target.value; renderView(); });
       document.getElementById("stats-nat-metric")?.addEventListener("change", e => { natationProfileMetric = e.target.value; renderView(); });
+    }
+
+    function bindChartInteractions(container) {
+      container.querySelectorAll(".chart-dot").forEach(dot => {
+        dot.onclick = () => {
+          chartFocus = { scope: dot.dataset.scope, idx: Number(dot.dataset.idx) };
+          renderView();
+        };
+      });
     }
 
     function renderView() {
@@ -1411,6 +1593,7 @@
       else if (activeTab === "cardio") renderCardioView(c);
       else if (activeTab === "natation") renderNatationView(c);
       else renderProfilView(c);
+      bindChartInteractions(c);
       updateBackupStatus();
     }
 
