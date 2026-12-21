@@ -86,6 +86,19 @@
     .field { display: flex; flex-direction: column; gap: 4px; position: relative; }
     .field.full { grid-column: 1 / -1; }
     label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #f8fafc;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .check-row input { width: auto; margin: 0; }
     input, select {
       width: 100%;
       padding: 10px 12px;
@@ -105,7 +118,6 @@
     }
     .btn-primary { background: var(--accent); color: #fff; }
     .btn-success { background: var(--ok); color: #fff; }
-    .btn-danger { background: var(--danger); color: #fff; }
     .btn-ghost {
       border: 1px solid var(--border);
       background: #f8fafc;
@@ -165,6 +177,51 @@
       font-variant-numeric: tabular-nums;
       color: var(--accent-dark);
     }
+    .body-map-wrap {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      align-items: center;
+    }
+    .body-panel {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 10px;
+      text-align: center;
+    }
+    .body-panel svg { max-width: 190px; width: 100%; height: auto; }
+    .zone-shape {
+      fill: #cbd5e1;
+      stroke: #64748b;
+      stroke-width: 1.5;
+      cursor: pointer;
+      transition: fill 0.15s ease;
+    }
+    .zone-shape.active {
+      fill: #0284c7;
+      stroke: #0369a1;
+    }
+    .zone-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    .zone-chip {
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+      cursor: pointer;
+      border: 0;
+    }
+    .zone-chip.active {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+    }
     .kpis {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -184,7 +241,7 @@
     .kpi-label { font-size: 0.74rem; color: var(--muted); }
     .kpi-val { font-size: 1.05rem; font-weight: 700; margin-top: 2px; }
     .kpi-sub { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
-    .chart-box svg {
+    .chart-box svg, .app svg.line-chart {
       width: 100%;
       height: 170px;
       display: block;
@@ -313,62 +370,66 @@
     const todayStr = () => new Date().toISOString().slice(0, 10);
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 
+    const ZONES = ["Pecs", "Épaules", "Biceps", "Abdos", "Jambes", "Dos", "Triceps", "Fessiers", "Ischios", "Mollets"];
+
     const EXERCISE_CATALOG = [
       // Pectoraux
-      ["Développé couché barre", "Pecs"], ["Développé couché haltères", "Pecs"],
-      ["Développé incliné barre", "Pecs"], ["Développé incliné haltères", "Pecs"],
-      ["Développé décliné", "Pecs"], ["Développé convergeant machine", "Pecs"],
-      ["Écarté couché haltères", "Pecs"], ["Écarté incliné haltères", "Pecs"],
-      ["Peck-deck / Butterfly", "Pecs"], ["Vis-à-vis poulies", "Pecs"],
-      ["Dips pectoraux", "Pecs"], ["Pompes", "Pecs"], ["Pompes inclinées", "Pecs"],
-      ["Pompes déclinées", "Pecs"], ["Pull-over haltère", "Pecs"],
+      ["Développé couché barre", "Pecs", false], ["Développé couché haltères", "Pecs", false],
+      ["Développé incliné barre", "Pecs", false], ["Développé incliné haltères", "Pecs", false],
+      ["Développé décliné", "Pecs", false], ["Développé convergeant machine", "Pecs", false],
+      ["Écarté couché haltères", "Pecs", false], ["Écarté incliné haltères", "Pecs", false],
+      ["Peck-deck / Butterfly", "Pecs", false], ["Vis-à-vis poulies", "Pecs", false],
+      ["Dips pectoraux", "Pecs", true], ["Pompes", "Pecs", true], ["Pompes inclinées", "Pecs", true],
+      ["Pompes déclinées", "Pecs", true], ["Pull-over haltère", "Pecs", false],
       // Dos
-      ["Tractions pronation", "Dos"], ["Tractions supination", "Dos"],
-      ["Tractions neutres", "Dos"], ["Tirage vertical poitrine", "Dos"],
-      ["Tirage vertical prise serrée", "Dos"], ["Tirage horizontal câble", "Dos"],
-      ["Rowing barre pronation", "Dos"], ["Rowing barre supination", "Dos"],
-      ["Rowing haltère unilatéral", "Dos"], ["Rowing T-bar", "Dos"],
-      ["Rowing machine convergent", "Dos"], ["Soulevé de terre classique", "Dos"],
-      ["Soulevé de terre roumain", "Dos"], ["Rack pull", "Dos"],
-      ["Pull-over poulie haute", "Dos"], ["Shrugs barre", "Dos"],
-      ["Shrugs haltères", "Dos"], ["Extensions lombaires", "Dos"],
+      ["Tractions pronation", "Dos", true], ["Tractions supination", "Dos", true],
+      ["Tractions neutres", "Dos", true], ["Tirage vertical poitrine", "Dos", false],
+      ["Tirage vertical prise serrée", "Dos", false], ["Tirage horizontal câble", "Dos", false],
+      ["Rowing barre pronation", "Dos", false], ["Rowing barre supination", "Dos", false],
+      ["Rowing haltère unilatéral", "Dos", false], ["Rowing T-bar", "Dos", false],
+      ["Rowing machine convergent", "Dos", false], ["Soulevé de terre classique", "Dos", false],
+      ["Soulevé de terre roumain", "Dos", false], ["Rack pull", "Dos", false],
+      ["Pull-over poulie haute", "Dos", false], ["Shrugs barre", "Dos", false],
+      ["Shrugs haltères", "Dos", false], ["Extensions lombaires", "Dos", true],
       // Épaules
-      ["Développé militaire barre", "Épaules"], ["Développé militaire haltères", "Épaules"],
-      ["Développé Arnold", "Épaules"], ["Développé machine épaules", "Épaules"],
-      ["Élévations latérales haltères", "Épaules"], ["Élévations latérales poulie", "Épaules"],
-      ["Élévations latérales machine", "Épaules"], ["Élévations frontales haltères", "Épaules"],
-      ["Oiseau haltères", "Épaules"], ["Oiseau machine", "Épaules"],
-      ["Face pull poulie", "Épaules"], ["Rowing menton", "Épaules"],
+      ["Développé militaire barre", "Épaules", false], ["Développé militaire haltères", "Épaules", false],
+      ["Développé Arnold", "Épaules", false], ["Développé machine épaules", "Épaules", false],
+      ["Élévations latérales haltères", "Épaules", false], ["Élévations latérales poulie", "Épaules", false],
+      ["Élévations latérales machine", "Épaules", false], ["Élévations frontales haltères", "Épaules", false],
+      ["Oiseau haltères", "Épaules", false], ["Oiseau machine", "Épaules", false],
+      ["Face pull poulie", "Épaules", false], ["Rowing menton", "Épaules", false],
       // Biceps
-      ["Curl barre droite", "Biceps"], ["Curl barre EZ", "Biceps"],
-      ["Curl haltères supination", "Biceps"], ["Curl marteau haltères", "Biceps"],
-      ["Curl incliné haltères", "Biceps"], ["Curl pupitre", "Biceps"],
-      ["Curl poulie basse", "Biceps"], ["Curl araignée", "Biceps"],
-      ["Curl concentration", "Biceps"],
+      ["Curl barre droite", "Biceps", false], ["Curl barre EZ", "Biceps", false],
+      ["Curl haltères supination", "Biceps", false], ["Curl marteau haltères", "Biceps", false],
+      ["Curl incliné haltères", "Biceps", false], ["Curl pupitre", "Biceps", false],
+      ["Curl poulie basse", "Biceps", false], ["Curl araignée", "Biceps", false],
+      ["Curl concentration", "Biceps", false],
       // Triceps
-      ["Barre au front", "Triceps"], ["Extension triceps poulie corde", "Triceps"],
-      ["Extension triceps poulie barre", "Triceps"], ["Extension nuque haltère", "Triceps"],
-      ["Extension nuque poulie", "Triceps"], ["Dips triceps", "Triceps"],
-      ["Développé couché prise serrée", "Triceps"], ["Kickback haltère", "Triceps"],
-      ["Pompes diamant", "Triceps"],
+      ["Barre au front", "Triceps", false], ["Extension triceps poulie corde", "Triceps", false],
+      ["Extension triceps poulie barre", "Triceps", false], ["Extension nuque haltère", "Triceps", false],
+      ["Extension nuque poulie", "Triceps", false], ["Dips triceps", "Triceps", true],
+      ["Développé couché prise serrée", "Triceps", false], ["Kickback haltère", "Triceps", false],
+      ["Pompes diamant", "Triceps", true],
       // Jambes / Fessiers / Mollets
-      ["Squat barre haute", "Jambes"], ["Squat barre basse", "Jambes"],
-      ["Squat avant", "Jambes"], ["Goblet squat", "Jambes"],
-      ["Presse à cuisses inclinée", "Jambes"], ["Presse à cuisses horizontale", "Jambes"],
-      ["Hack squat", "Jambes"], ["Fentes marchées haltères", "Jambes"],
-      ["Fentes bulgares", "Jambes"], ["Leg extension", "Jambes"],
-      ["Hip thrust barre", "Fessiers"], ["Hip thrust machine", "Fessiers"],
-      ["Pont fessier", "Fessiers"], ["Abduction machine", "Fessiers"],
-      ["Curl ischios allongé", "Ischios"], ["Curl ischios assis", "Ischios"],
-      ["Soulevé de terre jambes tendues", "Ischios"], ["Good morning", "Ischios"],
-      ["Mollets debout machine", "Mollets"], ["Mollets assis machine", "Mollets"],
-      ["Mollets à la presse", "Mollets"],
+      ["Squat barre haute", "Jambes", false], ["Squat barre basse", "Jambes", false],
+      ["Squat avant", "Jambes", false], ["Goblet squat", "Jambes", false],
+      ["Presse à cuisses inclinée", "Jambes", false], ["Presse à cuisses horizontale", "Jambes", false],
+      ["Hack squat", "Jambes", false], ["Fentes marchées haltères", "Jambes", false],
+      ["Fentes bulgares", "Jambes", false], ["Leg extension", "Jambes", false],
+      ["Hip thrust barre", "Fessiers", false], ["Hip thrust machine", "Fessiers", false],
+      ["Pont fessier", "Fessiers", true], ["Abduction machine", "Fessiers", false],
+      ["Curl ischios allongé", "Ischios", false], ["Curl ischios assis", "Ischios", false],
+      ["Soulevé de terre jambes tendues", "Ischios", false], ["Good morning", "Ischios", false],
+      ["Mollets debout machine", "Mollets", false], ["Mollets assis machine", "Mollets", false],
+      ["Mollets à la presse", "Mollets", false],
       // Abdos
-      ["Crunch câble", "Abdos"], ["Crunch machine", "Abdos"],
-      ["Crunch au sol", "Abdos"], ["Relevé de jambes suspendu", "Abdos"],
-      ["Roue abdominale", "Abdos"], ["Gainage planche", "Abdos"],
-      ["Gainage latéral", "Abdos"], ["Russian twist", "Abdos"]
+      ["Crunch câble", "Abdos", false], ["Crunch machine", "Abdos", false],
+      ["Crunch au sol", "Abdos", true], ["Relevé de jambes suspendu", "Abdos", true],
+      ["Roue abdominale", "Abdos", true], ["Gainage planche", "Abdos", true],
+      ["Gainage latéral", "Abdos", true], ["Russian twist", "Abdos", true]
     ];
+
+    const CATALOG_BY_NAME = new Map(EXERCISE_CATALOG.map(([name, zone, isBw]) => [name.toLowerCase(), { name, zone, isBw }]));
 
     const CARDIO_MET = {
       "Tapis": 8.3,
@@ -411,8 +472,8 @@
 
     let data = loadData();
     let activeTab = "muscu";
-    let activeMuscuSession = null; // { startedAt, date, entries: [] }
-    let activeCardioSession = null; // { startedAt, date, mode, speedKmh, inclinePct, resistance, fcAvg, distanceKm, note }
+    let activeMuscuSession = null; // { startedAt, date, entries: [], manualZones: [] }
+    let activeCardioSession = null;
     let selectedExerciseStats = EXERCISE_CATALOG[0][0];
     let selectedProfileMetric = "weight";
     let chronoTimer = null;
@@ -434,6 +495,32 @@
       const r = s % 60;
       if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(r).padStart(2, "0")}s`;
       return `${String(m).padStart(2, "0")}m ${String(r).padStart(2, "0")}s`;
+    }
+
+    function inferZone(exerciseName) {
+      const hit = CATALOG_BY_NAME.get(String(exerciseName || "").trim().toLowerCase());
+      if (hit) return hit.zone;
+      const q = String(exerciseName || "").toLowerCase();
+      if (q.includes("traction") || q.includes("rowing") || q.includes("dos") || q.includes("tirage")) return "Dos";
+      if (q.includes("pompe") || q.includes("couché") || q.includes("pec") || q.includes("dip")) return "Pecs";
+      if (q.includes("squat") || q.includes("presse") || q.includes("fente")) return "Jambes";
+      if (q.includes("curl") || q.includes("bicep")) return "Biceps";
+      if (q.includes("tricep")) return "Triceps";
+      if (q.includes("abdo") || q.includes("gainage") || q.includes("crunch")) return "Abdos";
+      return "Pecs";
+    }
+
+    function entryEffectiveWeight(entry, profileWeightKg) {
+      const bw = Number(profileWeightKg) || 75;
+      const extra = Number(entry.weight) || 0;
+      if (entry.bodyweight) return bw * 0.65 + extra;
+      return extra;
+    }
+
+    function formatEntryLoad(entry) {
+      const extra = Number(entry.weight) || 0;
+      if (entry.bodyweight) return extra > 0 ? `PDC + ${extra} kg` : "PDC";
+      return `${extra} kg`;
     }
 
     function computeBodyMetrics(p) {
@@ -467,7 +554,7 @@
 
     function estimateMuscuCalories(durationMin, volumeKg, weightKg) {
       const base = 4.8 * (Number(weightKg) || 75) * (durationMin / 60);
-      const volBonus = (Number(volumeKg) || 0) * 0.012;
+      const volBonus = (Number(volumeKg) || 0) * 0.008;
       return Math.round(base + volBonus);
     }
 
@@ -484,13 +571,14 @@
       data.muscuSessions.forEach(sess => {
         (sess.entries || []).forEach(e => {
           if (!map.has(e.exercise)) map.set(e.exercise, []);
+          const effW = entryEffectiveWeight(e, data.profile.weightKg);
           map.get(e.exercise).push({
             date: sess.date,
             sets: e.sets,
             reps: e.reps,
-            weight: e.weight,
-            volume: e.sets * e.reps * e.weight,
-            e1rm: e.weight * (1 + Math.min(e.reps, 20) / 30)
+            weight: effW,
+            bodyweight: !!e.bodyweight,
+            volume: e.sets * e.reps * effW
           });
         });
       });
@@ -515,7 +603,7 @@
         <text x="${c.x.toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="10" fill="#475569">${esc(c.label)}</text>
       `).join("");
       return `
-        <svg viewBox="0 0 ${w} ${h}">
+        <svg class="line-chart" viewBox="0 0 ${w} ${h}">
           <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#cbd5e1" />
           <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#cbd5e1" />
           <text x="6" y="${padT + 4}" font-size="10" fill="#475569">${max.toFixed(1)}${esc(unit)}</text>
@@ -523,6 +611,49 @@
           <polyline fill="none" stroke="#0284c7" stroke-width="2.5" points="${poly}" />
           ${dots}
         </svg>
+      `;
+    }
+
+    function renderBodyMap(activeZonesSet) {
+      const has = z => activeZonesSet.has(z) ? "active" : "";
+      return `
+        <div class="body-map-wrap">
+          <div class="body-panel">
+            <div class="sub" style="margin-bottom:6px;font-weight:700;">Face</div>
+            <svg viewBox="0 0 140 230" aria-label="Zones travaillées face">
+              <circle cx="70" cy="22" r="13" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.5" />
+              <rect class="zone-shape ${has("Pecs")}" data-zone="Pecs" x="46" y="42" width="48" height="28" rx="8" />
+              <rect class="zone-shape ${has("Épaules")}" data-zone="Épaules" x="24" y="44" width="18" height="22" rx="7" />
+              <rect class="zone-shape ${has("Épaules")}" data-zone="Épaules" x="98" y="44" width="18" height="22" rx="7" />
+              <rect class="zone-shape ${has("Biceps")}" data-zone="Biceps" x="21" y="70" width="18" height="36" rx="7" />
+              <rect class="zone-shape ${has("Biceps")}" data-zone="Biceps" x="101" y="70" width="18" height="36" rx="7" />
+              <rect class="zone-shape ${has("Abdos")}" data-zone="Abdos" x="51" y="74" width="38" height="44" rx="7" />
+              <rect class="zone-shape ${has("Jambes")}" data-zone="Jambes" x="45" y="124" width="21" height="58" rx="8" />
+              <rect class="zone-shape ${has("Jambes")}" data-zone="Jambes" x="74" y="124" width="21" height="58" rx="8" />
+              <rect class="zone-shape ${has("Mollets")}" data-zone="Mollets" x="47" y="186" width="17" height="32" rx="6" />
+              <rect class="zone-shape ${has("Mollets")}" data-zone="Mollets" x="76" y="186" width="17" height="32" rx="6" />
+            </svg>
+          </div>
+          <div class="body-panel">
+            <div class="sub" style="margin-bottom:6px;font-weight:700;">Dos</div>
+            <svg viewBox="0 0 140 230" aria-label="Zones travaillées dos">
+              <circle cx="70" cy="22" r="13" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.5" />
+              <rect class="zone-shape ${has("Dos")}" data-zone="Dos" x="45" y="42" width="50" height="54" rx="9" />
+              <rect class="zone-shape ${has("Épaules")}" data-zone="Épaules" x="24" y="44" width="18" height="22" rx="7" />
+              <rect class="zone-shape ${has("Épaules")}" data-zone="Épaules" x="98" y="44" width="18" height="22" rx="7" />
+              <rect class="zone-shape ${has("Triceps")}" data-zone="Triceps" x="21" y="70" width="18" height="36" rx="7" />
+              <rect class="zone-shape ${has("Triceps")}" data-zone="Triceps" x="101" y="70" width="18" height="36" rx="7" />
+              <rect class="zone-shape ${has("Fessiers")}" data-zone="Fessiers" x="46" y="100" width="48" height="24" rx="8" />
+              <rect class="zone-shape ${has("Ischios")}" data-zone="Ischios" x="45" y="128" width="21" height="54" rx="8" />
+              <rect class="zone-shape ${has("Ischios")}" data-zone="Ischios" x="74" y="128" width="21" height="54" rx="8" />
+              <rect class="zone-shape ${has("Mollets")}" data-zone="Mollets" x="47" y="186" width="17" height="32" rx="6" />
+              <rect class="zone-shape ${has("Mollets")}" data-zone="Mollets" x="76" y="186" width="17" height="32" rx="6" />
+            </svg>
+          </div>
+        </div>
+        <div class="zone-chips">
+          ${ZONES.map(z => `<button type="button" class="zone-chip ${has(z)}" data-zone="${z}">${z}</button>`).join("")}
+        </div>
       `;
     }
 
@@ -534,18 +665,25 @@
       box.querySelector("#close-summary")?.addEventListener("click", () => backdrop.classList.remove("open"));
     }
 
-    function attachExerciseSearch(inputEl, resultsEl) {
+    function attachExerciseSearch(inputEl, resultsEl, bwCheckboxEl, weightInputEl) {
+      const applyBwState = bw => {
+        if (!bwCheckboxEl || !weightInputEl) return;
+        bwCheckboxEl.checked = !!bw;
+        weightInputEl.required = !bw;
+        weightInputEl.placeholder = bw ? "0 (lest optionnel)" : "60";
+      };
+
       const renderMatches = () => {
         const q = inputEl.value.trim().toLowerCase();
         const matches = EXERCISE_CATALOG.filter(([name, cat]) =>
           !q || name.toLowerCase().includes(q) || cat.toLowerCase().includes(q)
         ).slice(0, 14);
         if (!matches.length) {
-          resultsEl.innerHTML = `<div class="search-item"><span>Saisie libre conservée : "${esc(inputEl.value)}"</span></div>`;
+          resultsEl.innerHTML = `<div class="search-item"><span>Saisie libre : "${esc(inputEl.value)}"</span></div>`;
         } else {
-          resultsEl.innerHTML = matches.map(([name, cat]) => `
-            <div class="search-item" data-name="${esc(name)}">
-              <span>${esc(name)}</span>
+          resultsEl.innerHTML = matches.map(([name, cat, isBw]) => `
+            <div class="search-item" data-name="${esc(name)}" data-bw="${isBw ? "1" : "0"}">
+              <span>${esc(name)}${isBw ? " · PDC" : ""}</span>
               <span class="search-cat">${esc(cat)}</span>
             </div>
           `).join("");
@@ -555,6 +693,7 @@
           item.onmousedown = e => {
             e.preventDefault();
             inputEl.value = item.dataset.name;
+            applyBwState(item.dataset.bw === "1");
             resultsEl.classList.remove("open");
           };
         });
@@ -576,7 +715,7 @@
             <div class="row-between">
               <div>
                 <h2 style="margin:0;">Musculation</h2>
-                <p class="sub">Démarre une séance, cherche tes exercices et valide ton récap.</p>
+                <p class="sub">Démarre une séance, gère le poids du corps et visualise les zones ciblées.</p>
               </div>
               <button class="btn btn-primary" id="btn-start-muscu" type="button">+ Nouvelle séance</button>
             </div>
@@ -589,8 +728,11 @@
         `;
       } else {
         const elapsedSec = Math.floor((Date.now() - activeMuscuSession.startedAt) / 1000);
-        const curVol = activeMuscuSession.entries.reduce((s, e) => s + e.sets * e.reps * e.weight, 0);
+        const curVol = activeMuscuSession.entries.reduce((s, e) => s + e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg), 0);
         const curSets = activeMuscuSession.entries.reduce((s, e) => s + e.sets, 0);
+        const activeZones = new Set(activeMuscuSession.manualZones || []);
+        activeMuscuSession.entries.forEach(e => activeZones.add(inferZone(e.exercise)));
+
         activeHtml = `
           <section class="card live-banner">
             <div class="row-between">
@@ -606,8 +748,13 @@
             <div class="kpis cols-3" style="margin-bottom:0;">
               <div class="kpi"><div class="kpi-label">Exercices</div><div class="kpi-val">${activeMuscuSession.entries.length}</div></div>
               <div class="kpi"><div class="kpi-label">Séries</div><div class="kpi-val">${curSets}</div></div>
-              <div class="kpi"><div class="kpi-label">Volume actuel</div><div class="kpi-val">${Math.round(curVol)} kg</div></div>
+              <div class="kpi"><div class="kpi-label">Volume est.</div><div class="kpi-val">${Math.round(curVol)} kg</div></div>
             </div>
+          </section>
+
+          <section class="card">
+            <h2>Zones déjà travaillées (clique pour ajuster)</h2>
+            ${renderBodyMap(activeZones)}
           </section>
 
           <section class="card">
@@ -616,12 +763,18 @@
               <div class="grid-form">
                 <div class="field full">
                   <label>Rechercher un exercice (ou saisie libre)</label>
-                  <input type="text" id="exo-search" autocomplete="off" placeholder="Ex. Développé incliné, Tractions, Squat..." required />
+                  <input type="text" id="exo-search" autocomplete="off" placeholder="Ex. Tractions, Pompes, Développé incliné..." required />
                   <div class="search-results" id="exo-results"></div>
+                </div>
+                <div class="field full">
+                  <label class="check-row">
+                    <input type="checkbox" id="exo-bw" name="bodyweight" />
+                    <span>Exercice au poids du corps (pas de charge obligatoire)</span>
+                  </label>
                 </div>
                 <div class="field"><label>Séries</label><input type="number" min="1" name="sets" value="4" required /></div>
                 <div class="field"><label>Répétitions</label><input type="number" min="1" name="reps" value="10" required /></div>
-                <div class="field full"><label>Poids (kg)</label><input type="number" step="0.5" min="0" name="weight" placeholder="60" required /></div>
+                <div class="field full"><label>Poids / Lest (kg)</label><input type="number" step="0.5" min="0" id="exo-weight" name="weight" placeholder="60" required /></div>
               </div>
               <button class="btn btn-primary" style="width:100%;margin-top:12px;" type="submit">Ajouter à la séance</button>
             </form>
@@ -630,18 +783,21 @@
           <section class="card">
             <h2>Exercices de la séance</h2>
             <div class="list" id="active-muscu-list">
-              ${activeMuscuSession.entries.length ? activeMuscuSession.entries.map((e, idx) => `
-                <div class="item">
-                  <div>
-                    <div class="item-title">${esc(e.exercise)}</div>
-                    <div class="item-meta">${e.sets} séries × ${e.reps} reps @ ${e.weight} kg</div>
+              ${activeMuscuSession.entries.length ? activeMuscuSession.entries.map((e, idx) => {
+                const effVol = Math.round(e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg));
+                return `
+                  <div class="item">
+                    <div>
+                      <div class="item-title">${esc(e.exercise)} <span class="search-cat">${esc(inferZone(e.exercise))}</span></div>
+                      <div class="item-meta">${e.sets} séries × ${e.reps} reps · ${formatEntryLoad(e)}</div>
+                    </div>
+                    <div class="item-right">
+                      <span class="pill">${effVol} kg</span>
+                      <button class="del" data-idx="${idx}" type="button">✕</button>
+                    </div>
                   </div>
-                  <div class="item-right">
-                    <span class="pill">${Math.round(e.sets * e.reps * e.weight)} kg</span>
-                    <button class="del" data-idx="${idx}" type="button">✕</button>
-                  </div>
-                </div>
-              `).join("") : `<div class="empty">Ajoute ton premier exercice ci-dessus.</div>`}
+                `;
+              }).join("") : `<div class="empty">Ajoute ton premier exercice ci-dessus.</div>`}
             </div>
           </section>
         `;
@@ -655,7 +811,7 @@
               <div class="item">
                 <div>
                   <div class="item-title">${esc(s.date)} · ${s.entries.length} exo · ${Math.round(s.totalVolume)} kg</div>
-                  <div class="item-meta">Durée ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal · ${s.entries.map(e => e.exercise).slice(0, 3).join(", ")}${s.entries.length > 3 ? "…" : ""}</div>
+                  <div class="item-meta">Durée ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal · Zones : ${(s.zones || []).join(", ") || "—"}</div>
                 </div>
                 <div class="item-right">
                   <button class="btn-ghost btn-sm btn-recap" data-id="${esc(s.id)}" type="button">Récap</button>
@@ -670,7 +826,7 @@
       container.innerHTML = activeHtml + historyHtml;
 
       document.getElementById("btn-start-muscu")?.addEventListener("click", () => {
-        activeMuscuSession = { startedAt: Date.now(), date: todayStr(), entries: [] };
+        activeMuscuSession = { startedAt: Date.now(), date: todayStr(), entries: [], manualZones: [] };
         renderView();
       });
 
@@ -682,20 +838,48 @@
       });
 
       if (activeMuscuSession) {
+        container.querySelectorAll("[data-zone]").forEach(el => {
+          el.onclick = () => {
+            const z = el.dataset.zone;
+            const autoZones = new Set(activeMuscuSession.entries.map(e => inferZone(e.exercise)));
+            const manual = new Set(activeMuscuSession.manualZones || []);
+            if (autoZones.has(z) && !manual.has(z)) {
+              // Déjà coloré auto : on le laisse actif sauf si on veut garder un toggle simple
+              manual.add(z);
+            } else if (manual.has(z)) {
+              manual.delete(z);
+            } else {
+              manual.add(z);
+            }
+            activeMuscuSession.manualZones = [...manual];
+            renderView();
+          };
+        });
+
         const searchInput = document.getElementById("exo-search");
         const resultsBox = document.getElementById("exo-results");
-        attachExerciseSearch(searchInput, resultsBox);
+        const bwCheckbox = document.getElementById("exo-bw");
+        const weightInput = document.getElementById("exo-weight");
+        attachExerciseSearch(searchInput, resultsBox, bwCheckbox, weightInput);
+
+        bwCheckbox.onchange = () => {
+          weightInput.required = !bwCheckbox.checked;
+          weightInput.placeholder = bwCheckbox.checked ? "0 (lest optionnel)" : "60";
+        };
 
         document.getElementById("muscu-entry-form").onsubmit = e => {
           e.preventDefault();
           const fd = new FormData(e.target);
           const exercise = searchInput.value.trim();
           if (!exercise) return;
+          const bodyweight = bwCheckbox.checked;
+          const weight = bodyweight ? Number(fd.get("weight") || 0) : Number(fd.get("weight"));
           activeMuscuSession.entries.push({
             exercise,
+            bodyweight,
             sets: Number(fd.get("sets")),
             reps: Number(fd.get("reps")),
-            weight: Number(fd.get("weight"))
+            weight
           });
           renderView();
         };
@@ -713,15 +897,18 @@
             return;
           }
           const durationSec = Math.max(60, Math.floor((Date.now() - activeMuscuSession.startedAt) / 1000));
-          const totalVolume = activeMuscuSession.entries.reduce((s, e) => s + e.sets * e.reps * e.weight, 0);
+          const totalVolume = activeMuscuSession.entries.reduce((s, e) => s + e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg), 0);
           const totalSets = activeMuscuSession.entries.reduce((s, e) => s + e.sets, 0);
           const caloriesEst = estimateMuscuCalories(durationSec / 60, totalVolume, data.profile.weightKg);
+
+          const zonesSet = new Set(activeMuscuSession.manualZones || []);
+          activeMuscuSession.entries.forEach(e => zonesSet.add(inferZone(e.exercise)));
 
           const prevMax = new Map();
           histMap.forEach((rows, exo) => prevMax.set(exo, Math.max(...rows.map(r => r.weight))));
           const records = activeMuscuSession.entries
-            .filter(e => e.weight > (prevMax.get(e.exercise) ?? -1))
-            .map(e => `${e.exercise} (${e.weight} kg)`);
+            .filter(e => entryEffectiveWeight(e, data.profile.weightKg) > (prevMax.get(e.exercise) ?? -1))
+            .map(e => `${e.exercise} (${formatEntryLoad(e)})`);
 
           const finished = {
             id: String(Date.now()),
@@ -730,6 +917,7 @@
             totalVolume,
             totalSets,
             caloriesEst,
+            zones: [...zonesSet],
             records,
             entries: activeMuscuSession.entries
           };
@@ -760,16 +948,16 @@
     function showMuscuSummary(s) {
       openSummaryModal(`
         <h2>Récapitulatif — Séance Muscu</h2>
-        <p class="sub">${esc(s.date)}</p>
+        <p class="sub">${esc(s.date)} · Zones : ${(s.zones || []).join(", ") || "—"}</p>
         <div class="kpis cols-2" style="margin-top:12px;">
           <div class="kpi"><div class="kpi-label">Durée</div><div class="kpi-val">${formatDuration(s.durationSec)}</div></div>
           <div class="kpi"><div class="kpi-label">Calories est.</div><div class="kpi-val">${s.caloriesEst} kcal</div></div>
-          <div class="kpi"><div class="kpi-label">Volume total</div><div class="kpi-val">${Math.round(s.totalVolume)} kg</div></div>
+          <div class="kpi"><div class="kpi-label">Volume est.</div><div class="kpi-val">${Math.round(s.totalVolume)} kg</div></div>
           <div class="kpi"><div class="kpi-label">Séries totales</div><div class="kpi-val">${s.totalSets}</div></div>
         </div>
         ${s.records?.length ? `<div class="note-box" style="background:#dcfce7;color:#15803d;"><strong>Records :</strong> ${esc(s.records.join(", "))}</div>` : ""}
         <div class="list" style="margin-top:12px;">
-          ${s.entries.map(e => `<div class="item"><div><strong>${esc(e.exercise)}</strong><div class="item-meta">${e.sets}×${e.reps} @ ${e.weight} kg</div></div><span class="pill">${Math.round(e.sets * e.reps * e.weight)} kg</span></div>`).join("")}
+          ${s.entries.map(e => `<div class="item"><div><strong>${esc(e.exercise)}</strong><div class="item-meta">${e.sets}×${e.reps} · ${formatEntryLoad(e)}</div></div><span class="pill">${Math.round(e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg))} kg</span></div>`).join("")}
         </div>
         <button class="btn btn-primary" id="close-summary" style="width:100%;margin-top:14px;" type="button">Fermer</button>
       `);
@@ -827,8 +1015,8 @@
             </div>
             <form id="cardio-live-form" style="margin-top:10px;">
               <div class="grid-form">
-                <div class="field"><label>Distance réalisée (km)</label><input type="number" step="0.1" min="0" name="distanceKm" value="${activeCardioSession.distanceKm || ""}" placeholder="5.2" /></div>
-                <div class="field"><label>FC moyenne (bpm)</label><input type="number" min="40" max="220" name="fcAvg" value="${activeCardioSession.fcAvg || ""}" placeholder="145" /></div>
+                <div class="field"><label>Distance réalisée (km)</label><input type="number" step="0.1" min="0" name="distanceKm" placeholder="5.2" /></div>
+                <div class="field"><label>FC moyenne (bpm)</label><input type="number" min="40" max="220" name="fcAvg" placeholder="145" /></div>
               </div>
             </form>
           </section>
@@ -871,9 +1059,7 @@
           speedKmh: Number(fd.get("speedKmh") || 0),
           inclinePct: Number(fd.get("inclinePct") || 0),
           resistance: fd.get("resistance") || "",
-          note: String(fd.get("note") || "").trim(),
-          distanceKm: 0,
-          fcAvg: ""
+          note: String(fd.get("note") || "").trim()
         };
         renderView();
       });
@@ -1051,7 +1237,7 @@
           ${exoNames.length ? `
             <div class="kpis cols-3">
               <div class="kpi"><div class="kpi-label">Passages</div><div class="kpi-val">${exoRows.length}</div></div>
-              <div class="kpi"><div class="kpi-label">Charge max</div><div class="kpi-val">${exoMax} kg</div></div>
+              <div class="kpi"><div class="kpi-label">Charge / PDC max</div><div class="kpi-val">${exoMax.toFixed(1)} kg</div></div>
               <div class="kpi"><div class="kpi-label">Volume cumulé</div><div class="kpi-val">${Math.round(exoVol)} kg</div></div>
             </div>
             ${buildSvgChart(exoRows.slice(-12).map(r => ({ label: r.date.slice(5), val: r.weight })), " kg")}
