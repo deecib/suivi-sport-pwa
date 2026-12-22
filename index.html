@@ -760,6 +760,16 @@
       return Math.round(met * (Number(weightKg) || 75) * (durationMin / 60));
     }
 
+    function recalculateMuscuDeltas() {
+      let prevVol = null;
+      data.muscuSessions.forEach(s => {
+        const vol = (s.entries || []).reduce((sum, e) => sum + entryVolume(e, data.profile.weightKg), 0);
+        s.totalVolume = vol;
+        s.volDelta = prevVol === null ? null : Math.round(vol - prevVol);
+        prevVol = vol;
+      });
+    }
+
     function getGroupedExerciseHistory() {
       const map = new Map();
       data.muscuSessions.forEach((sess, sIdx) => {
@@ -977,6 +987,112 @@
       box.querySelector("#close-summary")?.addEventListener("click", () => backdrop.classList.remove("open"));
     }
 
+    function closeSummaryModal() {
+      document.getElementById("summary-modal").classList.remove("open");
+    }
+
+    function openEditMuscuModal(sessionId) {
+      const s = data.muscuSessions.find(x => x.id === sessionId);
+      if (!s) return;
+      const durMin = Math.max(1, Math.round((Number(s.durationSec) || 60) / 60));
+      openSummaryModal(`
+        <h2>Modifier la séance Muscu</h2>
+        <p class="sub">Les calories estimées sont recalculées automatiquement avec la nouvelle durée.</p>
+        <form id="edit-muscu-form" style="margin-top:12px;">
+          <div class="grid-form">
+            <div class="field"><label>Date</label><input type="date" name="date" value="${esc(s.date || todayStr())}" required /></div>
+            <div class="field"><label>Durée (min)</label><input type="number" min="1" max="600" step="1" name="durationMin" value="${durMin}" required /></div>
+            <div class="field full"><label>RPE (1 à 10, optionnel)</label><input type="number" min="1" max="10" step="0.5" name="rpe" value="${s.rpe ?? ""}" placeholder="Ex. 8" /></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button class="btn btn-primary" style="flex:1;" type="submit">Enregistrer</button>
+            <button class="btn-ghost" id="close-summary" type="button">Annuler</button>
+          </div>
+        </form>
+      `);
+      document.getElementById("edit-muscu-form").onsubmit = e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const newMin = Math.max(1, Number(fd.get("durationMin")) || durMin);
+        s.date = String(fd.get("date") || s.date);
+        s.durationSec = Math.round(newMin * 60);
+        s.rpe = parseOptionalNum(fd.get("rpe"));
+        if (s.rpe !== null) s.rpe = Math.max(1, Math.min(10, s.rpe));
+        s.caloriesEst = estimateMuscuCalories(s.durationSec / 60, s.totalVolume || 0, data.profile.weightKg);
+        recalculateMuscuDeltas();
+        saveData();
+        closeSummaryModal();
+        renderView();
+      };
+    }
+
+    function openEditCardioModal(sessionId) {
+      const s = data.cardioSessions.find(x => x.id === sessionId);
+      if (!s) return;
+      const durMin = Math.max(1, Math.round((Number(s.durationSec) || 60) / 60));
+      openSummaryModal(`
+        <h2>Modifier la séance Cardio</h2>
+        <form id="edit-cardio-form" style="margin-top:12px;">
+          <div class="grid-form">
+            <div class="field"><label>Date</label><input type="date" name="date" value="${esc(s.date || todayStr())}" required /></div>
+            <div class="field"><label>Durée (min)</label><input type="number" min="1" max="600" step="1" name="durationMin" value="${durMin}" required /></div>
+            <div class="field"><label>Distance (km)</label><input type="number" min="0" step="0.1" name="distanceKm" value="${s.distanceKm ?? 0}" required /></div>
+            <div class="field"><label>Vitesse (km/h)</label><input type="number" min="0" step="0.1" name="speedKmh" value="${s.speedKmh ?? 0}" required /></div>
+            <div class="field full"><label>Inclinaison (%)</label><input type="number" min="0" step="0.5" name="inclinePct" value="${s.inclinePct ?? 0}" /></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button class="btn btn-primary" style="flex:1;" type="submit">Enregistrer</button>
+            <button class="btn-ghost" id="close-summary" type="button">Annuler</button>
+          </div>
+        </form>
+      `);
+      document.getElementById("edit-cardio-form").onsubmit = e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const newMin = Math.max(1, Number(fd.get("durationMin")) || durMin);
+        s.date = String(fd.get("date") || s.date);
+        s.durationSec = Math.round(newMin * 60);
+        s.distanceKm = Math.max(0, Number(fd.get("distanceKm")) || 0);
+        s.speedKmh = Math.max(0, Number(fd.get("speedKmh")) || 0);
+        s.inclinePct = Math.max(0, Number(fd.get("inclinePct")) || 0);
+        s.caloriesEst = estimateCardioCalories(s.mode, s.durationSec / 60, s.speedKmh, s.inclinePct, data.profile.weightKg);
+        saveData();
+        closeSummaryModal();
+        renderView();
+      };
+    }
+
+    function openEditNatationModal(sessionId) {
+      const r = data.natation.find(x => x.id === sessionId);
+      if (!r) return;
+      openSummaryModal(`
+        <h2>Modifier la séance Natation</h2>
+        <form id="edit-nat-form" style="margin-top:12px;">
+          <div class="grid-form">
+            <div class="field"><label>Date</label><input type="date" name="date" value="${esc(r.date || todayStr())}" required /></div>
+            <div class="field"><label>Bassin</label><select name="pool"><option value="25" ${Number(r.pool)===25?"selected":""}>25 m</option><option value="50" ${Number(r.pool)===50?"selected":""}>50 m</option></select></div>
+            <div class="field"><label>Distance (m)</label><input type="number" min="25" step="25" name="distanceM" value="${r.distanceM ?? 0}" required /></div>
+            <div class="field"><label>Durée (min)</label><input type="number" min="0.5" step="0.5" name="duration" value="${r.duration ?? 0}" required /></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button class="btn btn-primary" style="flex:1;" type="submit">Enregistrer</button>
+            <button class="btn-ghost" id="close-summary" type="button">Annuler</button>
+          </div>
+        </form>
+      `);
+      document.getElementById("edit-nat-form").onsubmit = e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        r.date = String(fd.get("date") || r.date);
+        r.pool = Number(fd.get("pool")) || 25;
+        r.distanceM = Math.max(25, Number(fd.get("distanceM")) || 0);
+        r.duration = Math.max(0.5, Number(fd.get("duration")) || 0);
+        saveData();
+        closeSummaryModal();
+        renderView();
+      };
+    }
+
     function attachExerciseSearch(inputEl, resultsEl, bwCheckboxEl, weightInputEl, hintEl, histMap) {
       const updateHint = () => {
         if (!hintEl) return;
@@ -1170,6 +1286,7 @@
                 </div>
                 <div class="item-right">
                   <button class="btn-ghost btn-sm btn-recap" data-id="${esc(s.id)}" type="button">Récap</button>
+                  <button class="btn-ghost btn-sm btn-edit-muscu" data-id="${esc(s.id)}" type="button">Modifier</button>
                   <button class="del del-muscu" data-id="${esc(s.id)}" type="button">✕</button>
                 </div>
               </div>
@@ -1435,8 +1552,11 @@
       container.querySelectorAll(".btn-recap").forEach(btn => {
         btn.onclick = () => { const s = data.muscuSessions.find(x => x.id === btn.dataset.id); if (s) showMuscuSummary(s); };
       });
+      container.querySelectorAll(".btn-edit-muscu").forEach(btn => {
+        btn.onclick = () => openEditMuscuModal(btn.dataset.id);
+      });
       container.querySelectorAll(".del-muscu").forEach(btn => {
-        btn.onclick = () => { data.muscuSessions = data.muscuSessions.filter(x => x.id !== btn.dataset.id); saveData(); renderView(); };
+        btn.onclick = () => { data.muscuSessions = data.muscuSessions.filter(x => x.id !== btn.dataset.id); recalculateMuscuDeltas(); saveData(); renderView(); };
       });
     }
 
@@ -1512,7 +1632,10 @@
             ${data.cardioSessions.length ? [...data.cardioSessions].reverse().map(s => `
               <div class="item">
                 <div><div class="item-title">${esc(s.mode)} · ${s.distanceKm} km · ${s.speedKmh} km/h</div><div class="item-meta">${esc(s.date)} · ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal</div></div>
-                <button class="del del-cardio" data-id="${esc(s.id)}" type="button">✕</button>
+                <div class="item-right">
+                  <button class="btn-ghost btn-sm btn-edit-cardio" data-id="${esc(s.id)}" type="button">Modifier</button>
+                  <button class="del del-cardio" data-id="${esc(s.id)}" type="button">✕</button>
+                </div>
               </div>
             `).join("") : `<div class="empty">Aucune séance.</div>`}
           </div>
@@ -1537,6 +1660,9 @@
         saveData();
         activeCardioSession = null;
         renderView();
+      });
+      container.querySelectorAll(".btn-edit-cardio").forEach(btn => {
+        btn.onclick = () => openEditCardioModal(btn.dataset.id);
       });
       container.querySelectorAll(".del-cardio").forEach(btn => {
         btn.onclick = () => { data.cardioSessions = data.cardioSessions.filter(x => x.id !== btn.dataset.id); saveData(); renderView(); };
@@ -1569,7 +1695,15 @@
           ${renderPeriodSelector()}
           ${buildSvgChart(natSeries.points, " m", { scope: "nat-tab", groupedMonthly: natSeries.groupedMonthly })}
           <div class="list" style="margin-top:12px;">
-            ${[...data.natation].reverse().map(r => `<div class="item"><div><strong>${r.distanceM} m</strong><div class="item-meta">${esc(r.date)} · ${r.duration} min</div></div><button class="del del-nat" data-id="${esc(r.id)}" type="button">✕</button></div>`).join("") || `<div class="empty">Aucune séance.</div>`}
+            ${[...data.natation].reverse().map(r => `
+              <div class="item">
+                <div><strong>${r.distanceM} m</strong><div class="item-meta">${esc(r.date)} · ${r.duration} min</div></div>
+                <div class="item-right">
+                  <button class="btn-ghost btn-sm btn-edit-nat" data-id="${esc(r.id)}" type="button">Modifier</button>
+                  <button class="del del-nat" data-id="${esc(r.id)}" type="button">✕</button>
+                </div>
+              </div>
+            `).join("") || `<div class="empty">Aucune séance.</div>`}
           </div>
         </section>
       `;
@@ -1579,6 +1713,9 @@
         data.natation.push({ id: String(Date.now()), date: fd.get("date"), pool: Number(fd.get("pool")), distanceM: Number(fd.get("distanceM")), duration: Number(fd.get("duration")) });
         saveData(); renderView();
       };
+      container.querySelectorAll(".btn-edit-nat").forEach(btn => {
+        btn.onclick = () => openEditNatationModal(btn.dataset.id);
+      });
       container.querySelectorAll(".del-nat").forEach(btn => {
         btn.onclick = () => { data.natation = data.natation.filter(x => x.id !== btn.dataset.id); saveData(); renderView(); };
       });
@@ -1866,6 +2003,7 @@
         data.profile = { sex: fd.get("sex"), age: Number(fd.get("age")), heightCm: Number(fd.get("heightCm")), weightKg: Number(fd.get("weightKg")), fatPctManual: parseOptionalNum(fd.get("fatPctManual")), muscleUnit: fd.get("muscleUnit") === "kg" ? "kg" : "pct", muscleManual: parseOptionalNum(fd.get("muscleManual")) };
         const metrics = computeBodyMetrics(data.profile);
         data.bodyLogs.push({ id: String(Date.now()), date: fd.get("date"), weight: data.profile.weightKg, bmi: Number(metrics.bmi.toFixed(1)), fatPct: Number(metrics.fatPct.toFixed(1)), musclePct: Number(metrics.musclePct.toFixed(1)), muscleKg: Number(metrics.muscleKg.toFixed(1)) });
+        recalculateMuscuDeltas();
         saveData(); renderView();
       };
       document.getElementById("prof-metric").onchange = e => { selectedProfileMetric = e.target.value; renderView(); };
@@ -1928,7 +2066,7 @@
       const file = e.target.files?.[0];
       if (!file) return;
       if (!confirm(`Remplacer les données locales actuelles par "${file.name}" ?`)) { e.target.value = ""; return; }
-      try { data = normalizeData(JSON.parse(await file.text())); saveData(); renderView(); }
+      try { data = normalizeData(JSON.parse(await file.text())); recalculateMuscuDeltas(); saveData(); renderView(); }
       catch { alert("Fichier JSON invalide."); }
       e.target.value = "";
     };
