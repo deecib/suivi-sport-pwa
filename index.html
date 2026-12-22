@@ -132,21 +132,37 @@
       cursor: pointer;
     }
     .check-row input { width: auto; margin: 0; }
-    .per-set-box {
+    .per-set-box, .steps-box {
       grid-column: 1 / -1;
       background: #f8fafc;
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 10px 12px;
-      display: none;
     }
+    .per-set-box { display: none; }
     .per-set-box.open { display: block; }
-    .set-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .set-rows, .step-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
     .set-row {
       display: grid;
       grid-template-columns: 54px 1fr 1fr auto;
       gap: 8px;
       align-items: center;
+    }
+    .step-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+      border-radius: 12px;
+      background: #fff;
+      border: 1px solid #e2e8f0;
+    }
+    .step-row-head {
+      grid-column: 1 / -1;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
     }
     .set-tag {
       font-size: 0.82rem;
@@ -378,7 +394,7 @@
     .modal {
       background: #fff;
       border-radius: 20px;
-      max-width: 520px;
+      max-width: 560px;
       width: 100%;
       padding: 18px;
       box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
@@ -401,7 +417,7 @@
   <div class="app">
     <header>
       <h1>Suivi sportif</h1>
-      <p class="sub">Séances en direct · Templates · Poids par série · Évolution 3–12 mois</p>
+      <p class="sub">Séances en direct · Templates · Poids par série · Étapes cardio · Multi-nages</p>
     </header>
 
     <div class="upd-banner" id="upd-banner">
@@ -453,6 +469,7 @@
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 
     const ZONES = ["Pecs", "Épaules", "Biceps", "Abdos", "Jambes", "Dos", "Triceps", "Fessiers", "Ischios", "Mollets"];
+    const SWIM_STROKES = ["Crawl", "Brasse", "Dos", "Papillon"];
 
     const EXERCISE_CATALOG = [
       ["Développé couché barre", "Pecs", false], ["Développé couché haltères", "Pecs", false],
@@ -560,6 +577,9 @@
     let chartFocus = { scope: null, idx: -1 };
     let restMonitorEnabled = false;
     let restEndAt = 0;
+
+    let cardioSetupSteps = [{ speedKmh: 10, inclinePct: 0, resistance: "", durationMin: 10, distanceKm: 0 }];
+    let swimDraftBlocks = [{ stroke: "Crawl", distanceM: 400, durationMin: 10 }];
 
     function saveData() { safeSet(STORAGE_KEY, JSON.stringify(data)); updateBackupStatus(); }
     function updateBackupStatus() {
@@ -758,6 +778,70 @@
     function estimateCardioCalories(mode, durationMin, speedKmh, inclinePct, weightKg) {
       const met = (CARDIO_MET[mode] || 6.5) + (speedKmh > 0 ? Math.min(5, speedKmh * 0.25) * 0.2 : 0) + (mode === "Tapis" && inclinePct > 0 ? inclinePct * 0.45 : 0);
       return Math.round(met * (Number(weightKg) || 75) * (durationMin / 60));
+    }
+
+    function getCardioSteps(s) {
+      if (Array.isArray(s.steps) && s.steps.length) {
+        return s.steps.map(st => ({
+          speedKmh: Number(st.speedKmh) || 0,
+          inclinePct: Number(st.inclinePct) || 0,
+          resistance: st.resistance ?? "",
+          durationMin: Math.max(0, Number(st.durationMin) || 0),
+          distanceKm: Math.max(0, Number(st.distanceKm) || 0)
+        }));
+      }
+      const durMin = (Number(s.durationSec) || 60) / 60;
+      return [{
+        speedKmh: Number(s.speedKmh) || 0,
+        inclinePct: Number(s.inclinePct) || 0,
+        resistance: s.resistance ?? "",
+        durationMin: Number(durMin.toFixed(1)),
+        distanceKm: Number(s.distanceKm) || 0
+      }];
+    }
+
+    function estimateCardioStepsCalories(mode, steps, fallbackDurationMin, weightKg) {
+      const valid = (steps || []).filter(st => (Number(st.durationMin) || 0) > 0);
+      if (!valid.length) {
+        return estimateCardioCalories(mode, fallbackDurationMin, steps?.[0]?.speedKmh || 0, steps?.[0]?.inclinePct || 0, weightKg);
+      }
+      const total = valid.reduce((sum, st) => sum + estimateCardioCalories(mode, Number(st.durationMin), Number(st.speedKmh) || 0, Number(st.inclinePct) || 0, weightKg), 0);
+      return Math.round(total);
+    }
+
+    function formatCardioStepsSummary(steps) {
+      if (!Array.isArray(steps) || !steps.length) return "";
+      return steps.map((st, i) => {
+        const parts = [`${st.speedKmh} km/h`];
+        if (Number(st.inclinePct) > 0) parts.push(`${st.inclinePct}%`);
+        if (st.resistance !== "" && st.resistance !== undefined) parts.push(`R${st.resistance}`);
+        if (Number(st.durationMin) > 0) parts.push(`${st.durationMin}m`);
+        if (Number(st.distanceKm) > 0) parts.push(`${st.distanceKm}km`);
+        return `É${i + 1}:${parts.join("/")}`;
+      }).join(" · ");
+    }
+
+    function getSwimBlocks(r) {
+      if (Array.isArray(r.blocks) && r.blocks.length) {
+        return r.blocks.map(b => ({
+          stroke: SWIM_STROKES.includes(b.stroke) ? b.stroke : "Crawl",
+          distanceM: Math.max(0, Number(b.distanceM) || 0),
+          durationMin: Math.max(0, Number(b.durationMin) || 0)
+        }));
+      }
+      return [{
+        stroke: SWIM_STROKES.includes(r.stroke) ? r.stroke : "Crawl",
+        distanceM: Math.max(0, Number(r.distanceM) || 0),
+        durationMin: Math.max(0, Number(r.duration) || 0)
+      }];
+    }
+
+    function summarizeSwimBlocks(blocks) {
+      const list = Array.isArray(blocks) ? blocks : [];
+      const distanceM = list.reduce((s, b) => s + (Number(b.distanceM) || 0), 0);
+      const duration = Number(list.reduce((s, b) => s + (Number(b.durationMin) || 0), 0).toFixed(1));
+      const strokes = [...new Set(list.map(b => b.stroke).filter(Boolean))];
+      return { distanceM, duration, strokes };
     }
 
     function recalculateMuscuDeltas() {
@@ -1030,6 +1114,7 @@
       const s = data.cardioSessions.find(x => x.id === sessionId);
       if (!s) return;
       const durMin = Math.max(1, Math.round((Number(s.durationSec) || 60) / 60));
+      const steps = getCardioSteps(s);
       openSummaryModal(`
         <h2>Modifier la séance Cardio</h2>
         <form id="edit-cardio-form" style="margin-top:12px;">
@@ -1037,9 +1122,10 @@
             <div class="field"><label>Date</label><input type="date" name="date" value="${esc(s.date || todayStr())}" required /></div>
             <div class="field"><label>Durée (min)</label><input type="number" min="1" max="600" step="1" name="durationMin" value="${durMin}" required /></div>
             <div class="field"><label>Distance (km)</label><input type="number" min="0" step="0.1" name="distanceKm" value="${s.distanceKm ?? 0}" required /></div>
-            <div class="field"><label>Vitesse (km/h)</label><input type="number" min="0" step="0.1" name="speedKmh" value="${s.speedKmh ?? 0}" required /></div>
+            <div class="field"><label>Vitesse moy. (km/h)</label><input type="number" min="0" step="0.1" name="speedKmh" value="${s.speedKmh ?? 0}" required /></div>
             <div class="field full"><label>Inclinaison (%)</label><input type="number" min="0" step="0.5" name="inclinePct" value="${s.inclinePct ?? 0}" /></div>
           </div>
+          <div class="note-box">Étapes actuelles : ${esc(formatCardioStepsSummary(steps) || "—")}</div>
           <div style="display:flex;gap:8px;margin-top:14px;">
             <button class="btn btn-primary" style="flex:1;" type="submit">Enregistrer</button>
             <button class="btn-ghost" id="close-summary" type="button">Annuler</button>
@@ -1055,7 +1141,7 @@
         s.distanceKm = Math.max(0, Number(fd.get("distanceKm")) || 0);
         s.speedKmh = Math.max(0, Number(fd.get("speedKmh")) || 0);
         s.inclinePct = Math.max(0, Number(fd.get("inclinePct")) || 0);
-        s.caloriesEst = estimateCardioCalories(s.mode, s.durationSec / 60, s.speedKmh, s.inclinePct, data.profile.weightKg);
+        s.caloriesEst = estimateCardioStepsCalories(s.mode, s.steps || [], s.durationSec / 60, data.profile.weightKg);
         saveData();
         closeSummaryModal();
         renderView();
@@ -1065,15 +1151,18 @@
     function openEditNatationModal(sessionId) {
       const r = data.natation.find(x => x.id === sessionId);
       if (!r) return;
+      const blocks = getSwimBlocks(r);
+      const sum = summarizeSwimBlocks(blocks);
       openSummaryModal(`
         <h2>Modifier la séance Natation</h2>
         <form id="edit-nat-form" style="margin-top:12px;">
           <div class="grid-form">
             <div class="field"><label>Date</label><input type="date" name="date" value="${esc(r.date || todayStr())}" required /></div>
             <div class="field"><label>Bassin</label><select name="pool"><option value="25" ${Number(r.pool)===25?"selected":""}>25 m</option><option value="50" ${Number(r.pool)===50?"selected":""}>50 m</option></select></div>
-            <div class="field"><label>Distance (m)</label><input type="number" min="25" step="25" name="distanceM" value="${r.distanceM ?? 0}" required /></div>
-            <div class="field"><label>Durée (min)</label><input type="number" min="0.5" step="0.5" name="duration" value="${r.duration ?? 0}" required /></div>
+            <div class="field"><label>Distance totale (m)</label><input type="number" min="25" step="25" name="distanceM" value="${r.distanceM ?? sum.distanceM}" required /></div>
+            <div class="field"><label>Durée totale (min)</label><input type="number" min="0.5" step="0.5" name="duration" value="${r.duration ?? sum.duration}" required /></div>
           </div>
+          <div class="note-box">Nages : ${esc((r.strokes || sum.strokes || []).join(", ") || "—")}</div>
           <div style="display:flex;gap:8px;margin-top:14px;">
             <button class="btn btn-primary" style="flex:1;" type="submit">Enregistrer</button>
             <button class="btn-ghost" id="close-summary" type="button">Annuler</button>
@@ -1578,6 +1667,43 @@
       `);
     }
 
+    function renderStepsEditorHtml(steps, prefix = "setup") {
+      return `
+        <div class="steps-box">
+          <div class="row-between" style="margin-bottom:4px;">
+            <span class="sub" style="font-weight:700;color:var(--text);">Étapes (vitesse, inclinaison, durée/distance)</span>
+            <button type="button" class="btn-ghost btn-sm" id="btn-add-step-${prefix}">+ Étape</button>
+          </div>
+          <div class="step-rows" id="step-rows-${prefix}">
+            ${steps.map((st, i) => `
+              <div class="step-row" data-idx="${i}">
+                <div class="step-row-head">
+                  <span class="set-tag">Étape ${i + 1}</span>
+                  ${steps.length > 1 ? `<button type="button" class="del del-step-${prefix}" data-idx="${i}">✕</button>` : ""}
+                </div>
+                <div class="field"><label>Vitesse (km/h)</label><input type="number" step="0.1" min="0" class="st-speed" value="${st.speedKmh ?? 0}" /></div>
+                <div class="field"><label>Inclinaison (%)</label><input type="number" step="0.5" min="0" class="st-inc" value="${st.inclinePct ?? 0}" /></div>
+                <div class="field"><label>Durée (min)</label><input type="number" step="0.5" min="0" class="st-dur" value="${st.durationMin ?? 0}" /></div>
+                <div class="field"><label>Distance (km)</label><input type="number" step="0.1" min="0" class="st-dist" value="${st.distanceKm ?? 0}" /></div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    function readStepsFromDom(prefix = "setup") {
+      const box = document.getElementById(`step-rows-${prefix}`);
+      if (!box) return [];
+      return [...box.querySelectorAll(".step-row")].map(row => ({
+        speedKmh: Number(row.querySelector(".st-speed")?.value || 0),
+        inclinePct: Number(row.querySelector(".st-inc")?.value || 0),
+        resistance: "",
+        durationMin: Math.max(0, Number(row.querySelector(".st-dur")?.value || 0)),
+        distanceKm: Math.max(0, Number(row.querySelector(".st-dist")?.value || 0))
+      }));
+    }
+
     function renderCardioView(container) {
       const totalKm = data.cardioSessions.reduce((s, x) => s + (Number(x.distanceKm) || 0), 0);
       const totalCal = data.cardioSessions.reduce((s, x) => s + (Number(x.caloriesEst) || 0), 0);
@@ -1586,7 +1712,7 @@
         topHtml = `
           <section class="card">
             <div class="row-between">
-              <div><h2 style="margin:0;">Cardio</h2><p class="sub">Support, vitesse, inclinaison, résistance.</p></div>
+              <div><h2 style="margin:0;">Cardio</h2><p class="sub">Support et étapes (paliers de vitesse, inclinaison, durée).</p></div>
               <button class="btn btn-primary" id="btn-open-cardio-setup" type="button">+ Nouvelle séance</button>
             </div>
             <div class="kpis cols-3">
@@ -1599,10 +1725,8 @@
             <h2>Paramètres Cardio</h2>
             <form id="cardio-setup-form">
               <div class="grid-form">
-                <div class="field"><label>Support</label><select name="mode"><option>Tapis</option><option>Extérieur</option><option>Vélo</option><option>Rameur</option><option>Elliptique</option><option>Marche</option></select></div>
-                <div class="field"><label>Vitesse (km/h)</label><input type="number" step="0.1" min="0" name="speedKmh" value="10" /></div>
-                <div class="field"><label>Inclinaison (%)</label><input type="number" step="0.5" min="0" name="inclinePct" value="0" /></div>
-                <div class="field"><label>Résistance</label><input type="number" step="1" min="0" name="resistance" placeholder="Ex. 6" /></div>
+                <div class="field full"><label>Support</label><select name="mode"><option>Tapis</option><option>Extérieur</option><option>Vélo</option><option>Rameur</option><option>Elliptique</option><option>Marche</option></select></div>
+                ${renderStepsEditorHtml(cardioSetupSteps, "setup")}
               </div>
               <button class="btn btn-primary" style="width:100%;margin-top:12px;" type="submit">Démarrer</button>
             </form>
@@ -1610,57 +1734,126 @@
         `;
       } else {
         const elapsedSec = Math.floor((Date.now() - activeCardioSession.startedAt) / 1000);
+        const steps = activeCardioSession.steps || [];
+        const curStep = steps[steps.length - 1] || { speedKmh: 0, inclinePct: 0 };
         topHtml = `
           <section class="card live-banner">
             <div class="row-between">
-              <div><div class="pill pill-ok">${esc(activeCardioSession.mode)} · ${activeCardioSession.speedKmh} km/h · ${activeCardioSession.inclinePct}%</div><div class="chrono" id="cardio-chrono" style="margin-top:6px;">${formatDuration(elapsedSec)}</div></div>
+              <div>
+                <div class="pill pill-ok">${esc(activeCardioSession.mode)} · ${steps.length} étape${steps.length > 1 ? "s" : ""} · ${curStep.speedKmh} km/h</div>
+                <div class="chrono" id="cardio-chrono" style="margin-top:6px;">${formatDuration(elapsedSec)}</div>
+              </div>
               <button class="btn btn-success" id="btn-finish-cardio" type="button">Terminer</button>
             </div>
+            <div class="note-box">${esc(formatCardioStepsSummary(steps))}</div>
             <form id="cardio-live-form" style="margin-top:10px;">
               <div class="grid-form">
-                <div class="field"><label>Distance (km)</label><input type="number" step="0.1" min="0" name="distanceKm" placeholder="5.0" /></div>
+                <div class="field"><label>Distance totale (km)</label><input type="number" step="0.1" min="0" name="distanceKm" placeholder="5.0" /></div>
                 <div class="field"><label>FC moy (bpm)</label><input type="number" min="40" max="220" name="fcAvg" placeholder="145" /></div>
+                ${renderStepsEditorHtml(steps, "live")}
               </div>
             </form>
           </section>
         `;
       }
+
       container.innerHTML = topHtml + `
         <section class="card">
           <h2>Historique Cardio</h2>
           <div class="list">
-            ${data.cardioSessions.length ? [...data.cardioSessions].reverse().map(s => `
-              <div class="item">
-                <div><div class="item-title">${esc(s.mode)} · ${s.distanceKm} km · ${s.speedKmh} km/h</div><div class="item-meta">${esc(s.date)} · ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal</div></div>
-                <div class="item-right">
-                  <button class="btn-ghost btn-sm btn-edit-cardio" data-id="${esc(s.id)}" type="button">Modifier</button>
-                  <button class="del del-cardio" data-id="${esc(s.id)}" type="button">✕</button>
+            ${data.cardioSessions.length ? [...data.cardioSessions].reverse().map(s => {
+              const steps = getCardioSteps(s);
+              return `
+                <div class="item">
+                  <div>
+                    <div class="item-title">${esc(s.mode)} · ${s.distanceKm} km · ${s.speedKmh} km/h</div>
+                    <div class="item-meta">${esc(s.date)} · ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal${steps.length > 1 ? ` · ${esc(formatCardioStepsSummary(steps))}` : ""}</div>
+                  </div>
+                  <div class="item-right">
+                    <button class="btn-ghost btn-sm btn-edit-cardio" data-id="${esc(s.id)}" type="button">Modifier</button>
+                    <button class="del del-cardio" data-id="${esc(s.id)}" type="button">✕</button>
+                  </div>
                 </div>
-              </div>
-            `).join("") : `<div class="empty">Aucune séance.</div>`}
+              `;
+            }).join("") : `<div class="empty">Aucune séance.</div>`}
           </div>
         </section>
       `;
+
       document.getElementById("btn-open-cardio-setup")?.addEventListener("click", () => {
         const c = document.getElementById("cardio-setup-card");
         c.style.display = c.style.display === "none" ? "block" : "none";
       });
+
+      const bindStepsHandlers = (prefix, getArr, setArr) => {
+        document.getElementById(`btn-add-step-${prefix}`)?.addEventListener("click", () => {
+          const cur = readStepsFromDom(prefix);
+          const last = cur[cur.length - 1] || { speedKmh: 10, inclinePct: 0, resistance: "", durationMin: 5, distanceKm: 0 };
+          setArr([...cur, { ...last, speedKmh: Number((last.speedKmh + 0.5).toFixed(1)) }]);
+          renderView();
+        });
+        container.querySelectorAll(`.del-step-${prefix}`).forEach(btn => {
+          btn.onclick = () => {
+            const cur = readStepsFromDom(prefix);
+            cur.splice(Number(btn.dataset.idx), 1);
+            setArr(cur.length ? cur : [{ speedKmh: 10, inclinePct: 0, resistance: "", durationMin: 10, distanceKm: 0 }]);
+            renderView();
+          };
+        });
+      };
+
+      bindStepsHandlers("setup", () => cardioSetupSteps, arr => { cardioSetupSteps = arr; });
+      if (activeCardioSession) {
+        bindStepsHandlers("live", () => activeCardioSession.steps, arr => { activeCardioSession.steps = arr; });
+      }
+
       document.getElementById("cardio-setup-form")?.addEventListener("submit", e => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        activeCardioSession = { startedAt: Date.now(), date: todayStr(), mode: fd.get("mode"), speedKmh: Number(fd.get("speedKmh") || 0), inclinePct: Number(fd.get("inclinePct") || 0), resistance: fd.get("resistance") || "" };
+        const steps = readStepsFromDom("setup");
+        const first = steps[0] || { speedKmh: 10, inclinePct: 0, resistance: "" };
+        activeCardioSession = {
+          startedAt: Date.now(),
+          date: todayStr(),
+          mode: fd.get("mode"),
+          speedKmh: first.speedKmh,
+          inclinePct: first.inclinePct,
+          resistance: first.resistance || "",
+          steps: steps.length ? steps : [{ speedKmh: 10, inclinePct: 0, resistance: "", durationMin: 10, distanceKm: 0 }]
+        };
         renderView();
       });
+
       document.getElementById("btn-finish-cardio")?.addEventListener("click", () => {
         const fd = new FormData(document.getElementById("cardio-live-form"));
-        const durationSec = Math.max(60, Math.floor((Date.now() - activeCardioSession.startedAt) / 1000));
-        const distanceKm = Number(fd.get("distanceKm") || ((activeCardioSession.speedKmh * durationSec) / 3600).toFixed(2));
-        const caloriesEst = estimateCardioCalories(activeCardioSession.mode, durationSec / 60, activeCardioSession.speedKmh, activeCardioSession.inclinePct, data.profile.weightKg);
-        data.cardioSessions.push({ id: String(Date.now()), date: activeCardioSession.date, mode: activeCardioSession.mode, speedKmh: activeCardioSession.speedKmh, inclinePct: activeCardioSession.inclinePct, durationSec, distanceKm, caloriesEst });
+        const steps = readStepsFromDom("live");
+        const stepsMin = steps.reduce((s, st) => s + (Number(st.durationMin) || 0), 0);
+        const stepsKm = steps.reduce((s, st) => s + (Number(st.distanceKm) || 0), 0);
+        const elapsedMin = Math.max(1, (Date.now() - activeCardioSession.startedAt) / 60000);
+        const durationSec = Math.max(60, Math.round((stepsMin > 0 ? stepsMin : elapsedMin) * 60));
+        const avgSpeed = steps.length
+          ? Number((steps.reduce((s, st) => s + (Number(st.speedKmh) || 0), 0) / steps.length).toFixed(1))
+          : Number(activeCardioSession.speedKmh || 0);
+        const maxIncline = steps.length ? Math.max(...steps.map(st => Number(st.inclinePct) || 0)) : 0;
+        const distanceKm = Number(fd.get("distanceKm")) || (stepsKm > 0 ? Number(stepsKm.toFixed(2)) : Number(((avgSpeed * durationSec) / 3600).toFixed(2)));
+        const caloriesEst = estimateCardioStepsCalories(activeCardioSession.mode, steps, durationSec / 60, data.profile.weightKg);
+
+        data.cardioSessions.push({
+          id: String(Date.now()),
+          date: activeCardioSession.date,
+          mode: activeCardioSession.mode,
+          speedKmh: avgSpeed,
+          inclinePct: maxIncline,
+          durationSec,
+          distanceKm,
+          caloriesEst,
+          steps
+        });
         saveData();
         activeCardioSession = null;
         renderView();
       });
+
       container.querySelectorAll(".btn-edit-cardio").forEach(btn => {
         btn.onclick = () => openEditCardioModal(btn.dataset.id);
       });
@@ -1669,14 +1862,52 @@
       });
     }
 
+    function renderSwimBlocksEditor(blocks) {
+      return `
+        <div class="steps-box">
+          <div class="row-between" style="margin-bottom:4px;">
+            <span class="sub" style="font-weight:700;color:var(--text);">Nages de l'entraînement (plusieurs possibles)</span>
+            <button type="button" class="btn-ghost btn-sm" id="btn-add-swim-block">+ Ajouter une nage</button>
+          </div>
+          <div class="step-rows" id="swim-block-rows">
+            ${blocks.map((b, i) => `
+              <div class="step-row" data-idx="${i}">
+                <div class="step-row-head">
+                  <span class="set-tag">Bloc ${i + 1}</span>
+                  ${blocks.length > 1 ? `<button type="button" class="del del-swim-block" data-idx="${i}">✕</button>` : ""}
+                </div>
+                <div class="field"><label>Nage</label><select class="sw-stroke">${SWIM_STROKES.map(st => `<option ${b.stroke===st?"selected":""}>${st}</option>`).join("")}</select></div>
+                <div class="field"><label>Distance (m)</label><input type="number" step="25" min="0" class="sw-dist" value="${b.distanceM ?? 0}" /></div>
+                <div class="field full"><label>Durée (min)</label><input type="number" step="0.5" min="0" class="sw-dur" value="${b.durationMin ?? 0}" /></div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    function readSwimBlocksFromDom() {
+      const box = document.getElementById("swim-block-rows");
+      if (!box) return [];
+      return [...box.querySelectorAll(".step-row")].map(row => ({
+        stroke: row.querySelector(".sw-stroke")?.value || "Crawl",
+        distanceM: Math.max(0, Number(row.querySelector(".sw-dist")?.value || 0)),
+        durationMin: Math.max(0, Number(row.querySelector(".sw-dur")?.value || 0))
+      }));
+    }
+
     function renderNatationView(container) {
       const totalM = data.natation.reduce((s, r) => s + Number(r.distanceM || 0), 0);
-      const natSeries = prepareSeries(data.natation.map(r => ({
-        date: r.date,
-        val: Number(r.distanceM) || 0,
-        barVal: Number(r.duration) || 0,
-        detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
-      })), profilePeriod, "sum");
+      const natSeries = prepareSeries(data.natation.map(r => {
+        const strokes = (r.strokes || summarizeSwimBlocks(getSwimBlocks(r)).strokes || []).join(", ");
+        return {
+          date: r.date,
+          val: Number(r.distanceM) || 0,
+          barVal: Number(r.duration) || 0,
+          detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m${strokes ? ` · ${strokes}` : ""}`
+        };
+      }), profilePeriod, "sum");
+
       container.innerHTML = `
         <section class="card">
           <h2>Natation</h2>
@@ -1684,8 +1915,7 @@
             <div class="grid-form">
               <div class="field"><label>Date</label><input type="date" name="date" value="${todayStr()}" required /></div>
               <div class="field"><label>Bassin</label><select name="pool"><option value="25">25 m</option><option value="50">50 m</option></select></div>
-              <div class="field"><label>Distance (m)</label><input type="number" step="25" min="25" name="distanceM" required /></div>
-              <div class="field"><label>Durée (min)</label><input type="number" step="0.5" min="1" name="duration" required /></div>
+              ${renderSwimBlocksEditor(swimDraftBlocks)}
             </div>
             <button class="btn btn-primary" style="width:100%;margin-top:12px;" type="submit">Enregistrer</button>
           </form>
@@ -1695,23 +1925,57 @@
           ${renderPeriodSelector()}
           ${buildSvgChart(natSeries.points, " m", { scope: "nat-tab", groupedMonthly: natSeries.groupedMonthly })}
           <div class="list" style="margin-top:12px;">
-            ${[...data.natation].reverse().map(r => `
-              <div class="item">
-                <div><strong>${r.distanceM} m</strong><div class="item-meta">${esc(r.date)} · ${r.duration} min</div></div>
-                <div class="item-right">
-                  <button class="btn-ghost btn-sm btn-edit-nat" data-id="${esc(r.id)}" type="button">Modifier</button>
-                  <button class="del del-nat" data-id="${esc(r.id)}" type="button">✕</button>
+            ${[...data.natation].reverse().map(r => {
+              const blocks = getSwimBlocks(r);
+              const detail = blocks.map(b => `${b.stroke} ${b.distanceM}m (${b.durationMin}m)`).join(" · ");
+              return `
+                <div class="item">
+                  <div>
+                    <strong>${r.distanceM} m · ${r.duration} min</strong>
+                    <div class="item-meta">${esc(r.date)} · Bassin ${r.pool || 25}m · ${esc(detail)}</div>
+                  </div>
+                  <div class="item-right">
+                    <button class="btn-ghost btn-sm btn-edit-nat" data-id="${esc(r.id)}" type="button">Modifier</button>
+                    <button class="del del-nat" data-id="${esc(r.id)}" type="button">✕</button>
+                  </div>
                 </div>
-              </div>
-            `).join("") || `<div class="empty">Aucune séance.</div>`}
+              `;
+            }).join("") || `<div class="empty">Aucune séance.</div>`}
           </div>
         </section>
       `;
+
+      document.getElementById("btn-add-swim-block")?.addEventListener("click", () => {
+        swimDraftBlocks = [...readSwimBlocksFromDom(), { stroke: "Brasse", distanceM: 200, durationMin: 6 }];
+        renderView();
+      });
+      container.querySelectorAll(".del-swim-block").forEach(btn => {
+        btn.onclick = () => {
+          const cur = readSwimBlocksFromDom();
+          cur.splice(Number(btn.dataset.idx), 1);
+          swimDraftBlocks = cur.length ? cur : [{ stroke: "Crawl", distanceM: 400, durationMin: 10 }];
+          renderView();
+        };
+      });
+
       document.getElementById("nat-form").onsubmit = e => {
         e.preventDefault();
         const fd = new FormData(e.target);
-        data.natation.push({ id: String(Date.now()), date: fd.get("date"), pool: Number(fd.get("pool")), distanceM: Number(fd.get("distanceM")), duration: Number(fd.get("duration")) });
-        saveData(); renderView();
+        const blocks = readSwimBlocksFromDom();
+        const sum = summarizeSwimBlocks(blocks);
+        if (sum.distanceM <= 0) { alert("Ajoute au moins une distance > 0 m."); return; }
+        data.natation.push({
+          id: String(Date.now()),
+          date: fd.get("date"),
+          pool: Number(fd.get("pool")),
+          distanceM: sum.distanceM,
+          duration: Math.max(0.5, sum.duration),
+          strokes: sum.strokes,
+          blocks
+        });
+        swimDraftBlocks = [{ stroke: "Crawl", distanceM: 400, durationMin: 10 }];
+        saveData();
+        renderView();
       };
       container.querySelectorAll(".btn-edit-nat").forEach(btn => {
         btn.onclick = () => openEditNatationModal(btn.dataset.id);
@@ -1861,7 +2125,7 @@
           badge: "Natation",
           date: r.date,
           title: `${r.distanceM} m · Bassin ${r.pool || 25}m`,
-          meta: `${r.duration} min`
+          meta: `${r.duration} min · ${(r.strokes || summarizeSwimBlocks(getSwimBlocks(r)).strokes || []).join(", ")}`
         }))
       ].sort((a, b) => b.date.localeCompare(a.date));
 
