@@ -586,7 +586,7 @@
     function prepareSeries(rows, period, mode = "sum") {
       const filtered = filterByPeriod(rows, period).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
       if (filtered.length <= 16) {
-        return { points: filtered, groupedMonthly: false };
+        return { points: filtered.map(r => ({ ...r, date: r.date || r.label || "" })), groupedMonthly: false };
       }
       const buckets = new Map();
       filtered.forEach(r => {
@@ -605,12 +605,20 @@
         const barVal = bars.reduce((a, b) => a + b, 0);
         return {
           label: ym.slice(2),
+          date: ym,
           val,
           barVal,
           detail: `${ym} (${list.length} entrée${list.length > 1 ? "s" : ""}) · ${mode === "sum" ? "Cumul" : mode === "max" ? "Max" : "Moy."} ${val.toFixed(1)}`
         };
       });
       return { points, groupedMonthly: true };
+    }
+
+    function formatAxisDate(pt) {
+      const raw = pt.date || pt.label || "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw.slice(8, 10)}/${raw.slice(5, 7)}`;
+      if (/^\d{4}-\d{2}$/.test(raw)) return `${raw.slice(5, 7)}/${raw.slice(2, 4)}`;
+      return pt.label || raw;
     }
 
     function parseOptionalNum(val) {
@@ -870,20 +878,21 @@
       }).join("");
 
       const poly = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-      const labelStep = Math.max(1, Math.ceil(coords.length / 10));
+      const labelStep = Math.max(1, Math.ceil(coords.length / 8));
       const dots = coords.map(c => {
         const active = c.idx === focusedIdx;
         const showLabel = active || c.idx % labelStep === 0 || c.idx === coords.length - 1;
+        const axisText = formatAxisDate(c);
         return `
           <circle class="chart-dot" data-scope="${esc(scope)}" data-idx="${c.idx}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 6.5 : 4.2}" fill="${active ? "#0369a1" : "#0284c7"}" stroke="#ffffff" stroke-width="1.5" />
-          ${showLabel ? `<text x="${c.x.toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="10" fill="${active ? "#0f172a" : "#475569"}" font-weight="${active ? "700" : "400"}">${esc(c.label)}</text>` : ""}
+          ${showLabel ? `<text x="${c.x.toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="10" fill="${active ? "#0f172a" : "#475569"}" font-weight="${active ? "700" : "400"}">${esc(axisText)}</text>` : ""}
         `;
       }).join("");
 
       const activePt = coords[focusedIdx];
       const modeTag = opts.groupedMonthly ? " · Vue mensuelle" : "";
       const inspectorHtml = activePt
-        ? `<div class="chart-inspector">${esc((activePt.detail || `${activePt.label} : ${Number(activePt.val).toFixed(1)}${unit}`) + modeTag)}</div>`
+        ? `<div class="chart-inspector">${esc((activePt.detail || `${activePt.date || activePt.label} : ${Number(activePt.val).toFixed(1)}${unit}`) + modeTag)}</div>`
         : "";
 
       return `
