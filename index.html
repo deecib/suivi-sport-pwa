@@ -132,6 +132,31 @@
       cursor: pointer;
     }
     .check-row input { width: auto; margin: 0; }
+    .per-set-box {
+      grid-column: 1 / -1;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: none;
+    }
+    .per-set-box.open { display: block; }
+    .set-rows { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .set-row {
+      display: grid;
+      grid-template-columns: 54px 1fr 1fr auto;
+      gap: 8px;
+      align-items: center;
+    }
+    .set-tag {
+      font-size: 0.82rem;
+      font-weight: 800;
+      color: var(--accent-dark);
+      background: var(--accent-soft);
+      border-radius: 9px;
+      padding: 8px 6px;
+      text-align: center;
+    }
     input, select {
       width: 100%;
       padding: 10px 12px;
@@ -376,7 +401,7 @@
   <div class="app">
     <header>
       <h1>Suivi sportif</h1>
-      <p class="sub">Séances en direct · Templates · Charges réelles · Journal unifié</p>
+      <p class="sub">Séances en direct · Templates · Poids par série · Évolution 3–12 mois</p>
     </header>
 
     <div class="upd-banner" id="upd-banner">
@@ -525,11 +550,12 @@
     let selectedExerciseStats = EXERCISE_CATALOG[0][0];
     let selectedProfileMetric = "weight";
     let profileDiscipline = "muscu";
-    let includeBwEstimate = false; // point 4 : charge saisie par défaut
+    let profilePeriod = "3M";
+    let includeBwEstimate = false;
     let cardioFilterMode = "ALL";
     let cardioProfileMetric = "distanceKm";
     let natationProfileMetric = "distanceM";
-    let journalFilter = "all"; // "all" | "muscu" | "cardio" | "natation"
+    let journalFilter = "all";
     let journalSearch = "";
     let chartFocus = { scope: null, idx: -1 };
     let restMonitorEnabled = false;
@@ -540,6 +566,51 @@
       const el = document.getElementById("backup-status");
       if (!el) return;
       el.textContent = `Stockage local : ${STORAGE_KEY} · Dernier export : ${data.lastExportAt || "jamais"}`;
+    }
+
+    function cutoffDateForPeriod(period) {
+      const monthsMap = { "3M": 3, "6M": 6, "9M": 9, "12M": 12 };
+      const months = monthsMap[period];
+      if (!months) return null;
+      const d = new Date();
+      d.setMonth(d.getMonth() - months);
+      return d.toISOString().slice(0, 10);
+    }
+
+    function filterByPeriod(items, period) {
+      const cutoff = cutoffDateForPeriod(period);
+      if (!cutoff) return [...items];
+      return items.filter(it => (it.date || "") >= cutoff);
+    }
+
+    function prepareSeries(rows, period, mode = "sum") {
+      const filtered = filterByPeriod(rows, period).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+      if (filtered.length <= 16) {
+        return { points: filtered, groupedMonthly: false };
+      }
+      const buckets = new Map();
+      filtered.forEach(r => {
+        const ym = (r.date || "").slice(0, 7) || "—";
+        if (!buckets.has(ym)) buckets.set(ym, []);
+        buckets.get(ym).push(r);
+      });
+      const points = [...buckets.entries()].map(([ym, list]) => {
+        const vals = list.map(x => Number(x.val) || 0);
+        const bars = list.map(x => Number(x.barVal) || 0);
+        const val = mode === "avg"
+          ? vals.reduce((a, b) => a + b, 0) / vals.length
+          : mode === "max"
+            ? Math.max(...vals)
+            : vals.reduce((a, b) => a + b, 0);
+        const barVal = bars.reduce((a, b) => a + b, 0);
+        return {
+          label: ym.slice(2),
+          val,
+          barVal,
+          detail: `${ym} (${list.length} entrée${list.length > 1 ? "s" : ""}) · ${mode === "sum" ? "Cumul" : mode === "max" ? "Max" : "Moy."} ${val.toFixed(1)}`
+        };
+      });
+      return { points, groupedMonthly: true };
     }
 
     function parseOptionalNum(val) {
@@ -571,29 +642,81 @@
       return "Pecs";
     }
 
-    // Point 4 : charge saisie (brute) par défaut, ou estimation PDC si activé
-    function entryChartWeight(entry, profileWeightKg, withBwEst) {
-      const extra = Number(entry.weight) || 0;
-      if (!entry.bodyweight) return extra;
+    function getEntrySetDetails(entry) {
+      if (Array.isArray(entry.setDetails) && entry.setDetails.length) {
+        return entry.setDetails.map(d => ({
+          reps: Math.max(1, Number(d.reps) || 1),
+          weight: Math.max(0, Number(d.weight) || 0)
+        }));
+      }
+      const sets = Math.max(1, Number(entry.sets) || 1);
+      const reps = Math.max(1, Number(entry.reps) || 1);
+      const weight = Math.max(0, Number(entry.weight) || 0);
+      return Array.from({ length: sets }, () => ({ reps, weight }));
+    }
+
+    function setChartWeight(weight, bodyweight, profileWeightKg, withBwEst) {
+      const extra = Number(weight) || 0;
+      if (!bodyweight) return extra;
       if (!withBwEst) return extra;
       const bw = Number(profileWeightKg) || 75;
       return bw * 0.65 + extra;
     }
 
-    function entryEffectiveWeight(entry, profileWeightKg) {
-      return entryChartWeight(entry, profileWeightKg, true);
+    function entryChartWeight(entry, profileWeightKg, withBwEst) {
+      const details = getEntrySetDetails(entry);
+      const vals = details.map(d => setChartWeight(d.weight, entry.bodyweight, profileWeightKg, withBwEst));
+      return vals.length ? Math.max(...vals) : 0;
+    }
+
+    function entryVolume(entry, profileWeightKg) {
+      const details = getEntrySetDetails(entry);
+      return details.reduce((sum, d) => {
+        const effW = setChartWeight(d.weight, entry.bodyweight, profileWeightKg, true);
+        return sum + d.reps * effW;
+      }, 0);
+    }
+
+    function entryTotalSets(entry) {
+      return getEntrySetDetails(entry).length;
+    }
+
+    function formatSetLoad(weight, bodyweight) {
+      const w = Number(weight) || 0;
+      if (bodyweight) return w > 0 ? `PDC+${w}` : "PDC";
+      return `${w} kg`;
     }
 
     function formatEntryLoad(entry) {
-      const extra = Number(entry.weight) || 0;
-      if (entry.bodyweight) return extra > 0 ? `PDC + ${extra} kg` : "PDC";
-      return `${extra} kg`;
+      const details = getEntrySetDetails(entry);
+      const uniqueLoads = [...new Set(details.map(d => d.weight))];
+      if (uniqueLoads.length === 1) {
+        return entry.bodyweight
+          ? (uniqueLoads[0] > 0 ? `PDC + ${uniqueLoads[0]} kg` : "PDC")
+          : `${uniqueLoads[0]} kg`;
+      }
+      return details.map((d, i) => `S${i + 1}:${formatSetLoad(d.weight, entry.bodyweight)}`).join(" · ");
+    }
+
+    function formatEntrySetsReps(entry) {
+      const details = getEntrySetDetails(entry);
+      const hasVar = Array.isArray(entry.setDetails) && entry.setDetails.length > 0;
+      if (!hasVar) return `${entry.sets}×${entry.reps}`;
+      return details.map((d, i) => `S${i + 1}:${d.reps}×${formatSetLoad(d.weight, entry.bodyweight)}`).join(" · ");
     }
 
     function estimateE1RM(weightKg, reps) {
       const w = Number(weightKg) || 0;
       const r = Math.max(1, Math.min(20, Number(reps) || 1));
       return r === 1 ? w : w * (1 + r / 30);
+    }
+
+    function entryMaxE1RM(entry, profileWeightKg) {
+      const details = getEntrySetDetails(entry);
+      return details.reduce((m, d) => {
+        const effW = setChartWeight(d.weight, entry.bodyweight, profileWeightKg, true);
+        return Math.max(m, estimateE1RM(effW, d.reps));
+      }, 0);
     }
 
     function computeBodyMetrics(p) {
@@ -629,7 +752,6 @@
       return Math.round(met * (Number(weightKg) || 75) * (durationMin / 60));
     }
 
-    // Point 3 : regroupement par bloc/séance (1 point par sessionId ou date+exo)
     function getGroupedExerciseHistory() {
       const map = new Map();
       data.muscuSessions.forEach((sess, sIdx) => {
@@ -641,16 +763,15 @@
         });
         byExo.forEach((entries, exoName) => {
           if (!map.has(exoName)) map.set(exoName, []);
-          const sets = entries.reduce((s, e) => s + (Number(e.sets) || 0), 0);
-          const repsTotal = entries.reduce((s, e) => s + (Number(e.sets) || 0) * (Number(e.reps) || 0), 0);
+          const sets = entries.reduce((s, e) => s + entryTotalSets(e), 0);
+          const repsTotal = entries.reduce((s, e) => s + getEntrySetDetails(e).reduce((acc, d) => acc + d.reps, 0), 0);
           const avgReps = sets > 0 ? Math.round(repsTotal / sets) : 0;
           const loads = entries.map(e => entryChartWeight(e, data.profile.weightKg, includeBwEstimate));
           const maxLoad = loads.length ? Math.max(...loads) : 0;
-          const effLoads = entries.map(e => entryEffectiveWeight(e, data.profile.weightKg));
-          const volume = entries.reduce((s, e, i) => s + (Number(e.sets) || 0) * (Number(e.reps) || 0) * effLoads[i], 0);
-          const e1rm = entries.reduce((m, e, i) => Math.max(m, estimateE1RM(effLoads[i], e.reps)), 0);
+          const volume = entries.reduce((s, e) => s + entryVolume(e, data.profile.weightKg), 0);
+          const e1rm = entries.reduce((m, e) => Math.max(m, entryMaxE1RM(e, data.profile.weightKg)), 0);
           const hasBw = entries.some(e => !!e.bodyweight);
-          const repsList = entries.map(e => `${e.sets}×${e.reps}`).join(" + ");
+          const repsList = entries.map(e => formatEntrySetsReps(e)).join(" + ");
 
           const prevList = map.get(exoName);
           const prev = prevList[prevList.length - 1];
@@ -719,9 +840,8 @@
       } catch {}
     }
 
-    // Point 1 : graphique double lecture (barres de volume en fond + ligne nette + inspection au clic)
     function buildSvgChart(points, unit, opts = {}) {
-      if (!points.length) return `<div class="empty">Aucune donnée pour tracer la courbe.</div>`;
+      if (!points.length) return `<div class="empty">Aucune donnée sur cette période.</div>`;
       const scope = opts.scope || "default";
       const w = 680, h = 196, padL = 56, padR = 20, padT = 22, padB = 30;
       const vals = points.map(p => Number(p.val) || 0);
@@ -745,22 +865,25 @@
 
       const bars = coords.map(c => {
         if (!c.barH) return "";
-        const bw = Math.min(28, Math.max(8, ((w - padL - padR) / Math.max(coords.length, 1)) * 0.55));
+        const bw = Math.min(28, Math.max(6, ((w - padL - padR) / Math.max(coords.length, 1)) * 0.55));
         return `<rect x="${(c.x - bw / 2).toFixed(1)}" y="${(h - padB - c.barH).toFixed(1)}" width="${bw.toFixed(1)}" height="${c.barH.toFixed(1)}" rx="3" fill="#bae6fd" opacity="0.55" />`;
       }).join("");
 
       const poly = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+      const labelStep = Math.max(1, Math.ceil(coords.length / 10));
       const dots = coords.map(c => {
         const active = c.idx === focusedIdx;
+        const showLabel = active || c.idx % labelStep === 0 || c.idx === coords.length - 1;
         return `
-          <circle class="chart-dot" data-scope="${esc(scope)}" data-idx="${c.idx}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 6.5 : 4.5}" fill="${active ? "#0369a1" : "#0284c7"}" stroke="#ffffff" stroke-width="1.5" />
-          <text x="${c.x.toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="10" fill="${active ? "#0f172a" : "#475569"}" font-weight="${active ? "700" : "400"}">${esc(c.label)}</text>
+          <circle class="chart-dot" data-scope="${esc(scope)}" data-idx="${c.idx}" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${active ? 6.5 : 4.2}" fill="${active ? "#0369a1" : "#0284c7"}" stroke="#ffffff" stroke-width="1.5" />
+          ${showLabel ? `<text x="${c.x.toFixed(1)}" y="${h - 9}" text-anchor="middle" font-size="10" fill="${active ? "#0f172a" : "#475569"}" font-weight="${active ? "700" : "400"}">${esc(c.label)}</text>` : ""}
         `;
       }).join("");
 
       const activePt = coords[focusedIdx];
+      const modeTag = opts.groupedMonthly ? " · Vue mensuelle" : "";
       const inspectorHtml = activePt
-        ? `<div class="chart-inspector">${esc(activePt.detail || `${activePt.label} : ${Number(activePt.val).toFixed(1)}${unit}`)}</div>`
+        ? `<div class="chart-inspector">${esc((activePt.detail || `${activePt.label} : ${Number(activePt.val).toFixed(1)}${unit}`) + modeTag)}</div>`
         : "";
 
       return `
@@ -774,6 +897,23 @@
           ${dots}
         </svg>
         ${inspectorHtml}
+      `;
+    }
+
+    function renderPeriodSelector() {
+      const periods = [
+        ["3M", "3 mois"],
+        ["6M", "6 mois"],
+        ["9M", "9 mois"],
+        ["12M", "12 mois"],
+        ["ALL", "Tout"]
+      ];
+      return `
+        <div class="seg-row" role="group" aria-label="Période d'évolution">
+          ${periods.map(([key, label]) => `
+            <button type="button" class="seg-btn ${profilePeriod === key ? "active" : ""}" data-period="${key}">${label}</button>
+          `).join("")}
+        </div>
       `;
     }
 
@@ -835,7 +975,7 @@
         if (!rows || !rows.length) { hintEl.style.display = "none"; return; }
         const last = rows[rows.length - 1];
         hintEl.style.display = "block";
-        hintEl.textContent = `Dernière fois (${last.date}) : ${last.repsLabel} · ${last.weight.toFixed(1)} kg · 1RM est. ${last.e1rm.toFixed(1)} kg · ${last.deltaLabel}`;
+        hintEl.textContent = `Dernière fois (${last.date}) : ${last.repsLabel} · max ${last.weight.toFixed(1)} kg · 1RM est. ${last.e1rm.toFixed(1)} kg · ${last.deltaLabel}`;
       };
 
       const applyBw = bw => {
@@ -899,8 +1039,8 @@
         `;
       } else {
         const elapsedSec = Math.floor((Date.now() - activeMuscuSession.startedAt) / 1000);
-        const curVol = activeMuscuSession.entries.reduce((s, e) => s + e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg), 0);
-        const curSets = activeMuscuSession.entries.reduce((s, e) => s + e.sets, 0);
+        const curVol = activeMuscuSession.entries.reduce((s, e) => s + entryVolume(e, data.profile.weightKg), 0);
+        const curSets = activeMuscuSession.entries.reduce((s, e) => s + entryTotalSets(e), 0);
         const zonesSet = getEffectiveZones(activeMuscuSession);
         const remSec = restMonitorEnabled && restEndAt > Date.now() ? Math.ceil((restEndAt - Date.now()) / 1000) : 0;
 
@@ -960,9 +1100,26 @@
                     <span>Poids du corps (charge optionnelle)</span>
                   </label>
                 </div>
-                <div class="field"><label>Séries</label><input type="number" min="1" name="sets" value="4" required /></div>
-                <div class="field"><label>Répétitions</label><input type="number" min="1" name="reps" value="10" required /></div>
-                <div class="field full"><label>Poids / Lest (kg)</label><input type="number" step="0.5" min="0" id="exo-weight" name="weight" placeholder="60" required /></div>
+                <div class="field full">
+                  <label class="check-row">
+                    <input type="checkbox" id="exo-var-weights" name="varWeights" />
+                    <span>Poids différents par série</span>
+                  </label>
+                </div>
+                <div class="field"><label>Séries</label><input type="number" min="1" id="exo-sets" name="sets" value="4" required /></div>
+                <div class="field"><label>Répétitions</label><input type="number" min="1" id="exo-reps" name="reps" value="10" required /></div>
+                <div class="field full" id="exo-weight-field"><label>Poids / Lest (kg)</label><input type="number" step="0.5" min="0" id="exo-weight" name="weight" placeholder="60" required /></div>
+
+                <div class="per-set-box" id="per-set-box">
+                  <div class="row-between" style="margin-bottom:4px;">
+                    <span class="sub" style="font-weight:700;color:var(--text);">Détail par série (poids & reps)</span>
+                    <div style="display:flex;gap:6px;">
+                      <button type="button" class="btn-ghost btn-sm" id="btn-add-set">+ Série</button>
+                      <button type="button" class="btn-ghost btn-sm" id="btn-rem-set">− Série</button>
+                    </div>
+                  </div>
+                  <div class="set-rows" id="set-rows"></div>
+                </div>
               </div>
               <button class="btn btn-primary" style="width:100%;margin-top:12px;" type="submit">Ajouter à la séance</button>
             </form>
@@ -972,17 +1129,16 @@
             <h2>Exercices de la séance</h2>
             <div class="list" id="active-muscu-list">
               ${activeMuscuSession.entries.length ? activeMuscuSession.entries.map((e, idx) => {
-                const effW = entryEffectiveWeight(e, data.profile.weightKg);
-                const e1rm = estimateE1RM(effW, e.reps);
+                const e1rm = entryMaxE1RM(e, data.profile.weightKg);
                 return `
                   <div class="item">
                     <div>
                       <div class="item-title">${esc(e.exercise)} <span class="search-cat">${esc(inferZone(e.exercise))}</span></div>
-                      <div class="item-meta">${e.sets}×${e.reps} · ${formatEntryLoad(e)} · 1RM ~${e1rm.toFixed(1)} kg</div>
+                      <div class="item-meta">${esc(formatEntrySetsReps(e))} · ${esc(formatEntryLoad(e))} · 1RM ~${e1rm.toFixed(1)} kg</div>
                     </div>
                     <div class="item-right">
                       <button class="btn-ghost btn-sm dup-entry" data-idx="${idx}" type="button">Dupliquer</button>
-                      <span class="pill">${Math.round(e.sets * e.reps * effW)} kg</span>
+                      <span class="pill">${Math.round(entryVolume(e, data.profile.weightKg))} kg</span>
                       <button class="del del-entry" data-idx="${idx}" type="button">✕</button>
                     </div>
                   </div>
@@ -1027,7 +1183,7 @@
           activeMuscuSession = {
             startedAt: Date.now(),
             date: todayStr(),
-            entries: tpl.entries.map(e => ({ ...e })),
+            entries: tpl.entries.map(e => ({ ...e, setDetails: Array.isArray(e.setDetails) ? e.setDetails.map(d => ({ ...d })) : undefined })),
             manualZones: [],
             disabledAutoZones: []
           };
@@ -1049,7 +1205,10 @@
         if (!activeMuscuSession.entries.length) { alert("Ajoute au moins un exercice."); return; }
         const name = prompt("Nom de la séance type (ex. Push, Pull, Full) :");
         if (!name || !name.trim()) return;
-        data.templates.push({ name: name.trim(), entries: activeMuscuSession.entries.map(e => ({ ...e })) });
+        data.templates.push({
+          name: name.trim(),
+          entries: activeMuscuSession.entries.map(e => ({ ...e, setDetails: Array.isArray(e.setDetails) ? e.setDetails.map(d => ({ ...d })) : undefined }))
+        });
         saveData();
         alert("Séance type enregistrée.");
       });
@@ -1093,12 +1252,88 @@
         const searchInput = document.getElementById("exo-search");
         const resultsBox = document.getElementById("exo-results");
         const bwCheckbox = document.getElementById("exo-bw");
+        const varCheckbox = document.getElementById("exo-var-weights");
+        const setsInput = document.getElementById("exo-sets");
+        const repsInput = document.getElementById("exo-reps");
+        const weightField = document.getElementById("exo-weight-field");
         const weightInput = document.getElementById("exo-weight");
+        const perSetBox = document.getElementById("per-set-box");
+        const setRowsEl = document.getElementById("set-rows");
         const hintEl = document.getElementById("prev-hint");
         attachExerciseSearch(searchInput, resultsBox, bwCheckbox, weightInput, hintEl, histMap);
 
+        let draftSets = [];
+
+        const readSetRowsFromDom = () => {
+          const rows = [...setRowsEl.querySelectorAll(".set-row")];
+          return rows.map((row, idx) => ({
+            weight: Number(row.querySelector(".set-w")?.value ?? draftSets[idx]?.weight ?? 0),
+            reps: Math.max(1, Number(row.querySelector(".set-r")?.value ?? draftSets[idx]?.reps ?? 10))
+          }));
+        };
+
+        const renderSetRows = (targetCount, seedFromUniform = false) => {
+          const count = Math.max(1, Math.min(20, Number(targetCount) || 1));
+          const baseW = Number(weightInput.value || 0);
+          const baseR = Math.max(1, Number(repsInput.value || 10));
+          if (seedFromUniform || !draftSets.length) {
+            draftSets = Array.from({ length: count }, (_, i) => ({
+              weight: draftSets[i]?.weight ?? baseW,
+              reps: draftSets[i]?.reps ?? baseR
+            }));
+          } else if (draftSets.length < count) {
+            const last = draftSets[draftSets.length - 1] || { weight: baseW, reps: baseR };
+            while (draftSets.length < count) draftSets.push({ weight: last.weight, reps: last.reps });
+          } else if (draftSets.length > count) {
+            draftSets = draftSets.slice(0, count);
+          }
+
+          setRowsEl.innerHTML = draftSets.map((d, i) => `
+            <div class="set-row">
+              <div class="set-tag">S${i + 1}</div>
+              <input type="number" step="0.5" min="0" class="set-w" value="${d.weight}" placeholder="kg" aria-label="Poids série ${i + 1}" required />
+              <input type="number" min="1" class="set-r" value="${d.reps}" placeholder="reps" aria-label="Reps série ${i + 1}" required />
+              <button type="button" class="btn-ghost btn-sm copy-prev-set" data-idx="${i}" title="Copier série précédente">${i === 0 ? "—" : "↑"}</button>
+            </div>
+          `).join("");
+
+          setRowsEl.querySelectorAll(".copy-prev-set").forEach(btn => {
+            const idx = Number(btn.dataset.idx);
+            if (idx === 0) { btn.disabled = true; return; }
+            btn.onclick = () => {
+              draftSets = readSetRowsFromDom();
+              draftSets[idx] = { ...draftSets[idx - 1] };
+              renderSetRows(draftSets.length);
+            };
+          });
+        };
+
+        const syncVarWeightsMode = () => {
+          const on = varCheckbox.checked;
+          perSetBox.classList.toggle("open", on);
+          weightField.style.display = on ? "none" : "flex";
+          weightInput.required = !on && !bwCheckbox.checked;
+          if (on) renderSetRows(setsInput.value, true);
+        };
+
+        varCheckbox.onchange = syncVarWeightsMode;
+        setsInput.onchange = () => { if (varCheckbox.checked) renderSetRows(setsInput.value); };
+        document.getElementById("btn-add-set").onclick = () => {
+          draftSets = readSetRowsFromDom();
+          const cur = draftSets.length + 1;
+          setsInput.value = String(cur);
+          renderSetRows(cur);
+        };
+        document.getElementById("btn-rem-set").onclick = () => {
+          draftSets = readSetRowsFromDom();
+          if (draftSets.length <= 1) return;
+          const cur = draftSets.length - 1;
+          setsInput.value = String(cur);
+          renderSetRows(cur);
+        };
+
         bwCheckbox.onchange = () => {
-          weightInput.required = !bwCheckbox.checked;
+          weightInput.required = !varCheckbox.checked && !bwCheckbox.checked;
           weightInput.placeholder = bwCheckbox.checked ? "0 (lest optionnel)" : "60";
         };
 
@@ -1108,17 +1343,45 @@
           const exercise = searchInput.value.trim();
           if (!exercise) return;
           const bodyweight = bwCheckbox.checked;
-          const weight = bodyweight ? Number(fd.get("weight") || 0) : Number(fd.get("weight"));
           const zone = inferZone(exercise);
           activeMuscuSession.disabledAutoZones = (activeMuscuSession.disabledAutoZones || []).filter(x => x !== zone);
-          activeMuscuSession.entries.push({ exercise, bodyweight, sets: Number(fd.get("sets")), reps: Number(fd.get("reps")), weight });
+
+          if (varCheckbox.checked) {
+            const setDetails = readSetRowsFromDom();
+            const sets = setDetails.length;
+            const avgReps = Math.round(setDetails.reduce((s, d) => s + d.reps, 0) / sets);
+            const maxWeight = Math.max(...setDetails.map(d => d.weight));
+            activeMuscuSession.entries.push({
+              exercise,
+              bodyweight,
+              sets,
+              reps: avgReps,
+              weight: maxWeight,
+              setDetails
+            });
+          } else {
+            const weight = bodyweight ? Number(fd.get("weight") || 0) : Number(fd.get("weight"));
+            activeMuscuSession.entries.push({
+              exercise,
+              bodyweight,
+              sets: Number(fd.get("sets")),
+              reps: Number(fd.get("reps")),
+              weight
+            });
+          }
           renderView();
         };
 
         container.querySelectorAll(".dup-entry").forEach(btn => {
           btn.onclick = () => {
             const src = activeMuscuSession.entries[Number(btn.dataset.idx)];
-            if (src) { activeMuscuSession.entries.push({ ...src }); renderView(); }
+            if (src) {
+              activeMuscuSession.entries.push({
+                ...src,
+                setDetails: Array.isArray(src.setDetails) ? src.setDetails.map(d => ({ ...d })) : undefined
+              });
+              renderView();
+            }
           };
         });
 
@@ -1131,8 +1394,8 @@
           const rpeRaw = prompt("RPE global de la séance (1 à 10, optionnel) :");
           const rpe = rpeRaw && rpeRaw.trim() !== "" ? Math.max(1, Math.min(10, Number(rpeRaw.replace(",", ".")))) : null;
           const durationSec = Math.max(60, Math.floor((Date.now() - activeMuscuSession.startedAt) / 1000));
-          const totalVolume = activeMuscuSession.entries.reduce((s, e) => s + e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg), 0);
-          const totalSets = activeMuscuSession.entries.reduce((s, e) => s + e.sets, 0);
+          const totalVolume = activeMuscuSession.entries.reduce((s, e) => s + entryVolume(e, data.profile.weightKg), 0);
+          const totalSets = activeMuscuSession.entries.reduce((s, e) => s + entryTotalSets(e), 0);
           const caloriesEst = estimateMuscuCalories(durationSec / 60, totalVolume, data.profile.weightKg);
           const zones = [...getEffectiveZones(activeMuscuSession)];
 
@@ -1180,7 +1443,7 @@
           <div class="kpi"><div class="kpi-label">Séries</div><div class="kpi-val">${s.totalSets}</div></div>
         </div>
         <div class="list">
-          ${s.entries.map(e => `<div class="item"><div><strong>${esc(e.exercise)}</strong><div class="item-meta">${e.sets}×${e.reps} · ${formatEntryLoad(e)}</div></div><span class="pill">${Math.round(e.sets * e.reps * entryEffectiveWeight(e, data.profile.weightKg))} kg</span></div>`).join("")}
+          ${s.entries.map(e => `<div class="item"><div><strong>${esc(e.exercise)}</strong><div class="item-meta">${esc(formatEntrySetsReps(e))}</div></div><span class="pill">${Math.round(entryVolume(e, data.profile.weightKg))} kg</span></div>`).join("")}
         </div>
         <button class="btn btn-primary" id="close-summary" style="width:100%;margin-top:14px;" type="button">Fermer</button>
       `);
@@ -1273,6 +1536,12 @@
 
     function renderNatationView(container) {
       const totalM = data.natation.reduce((s, r) => s + Number(r.distanceM || 0), 0);
+      const natSeries = prepareSeries(data.natation.map(r => ({
+        date: r.date,
+        val: Number(r.distanceM) || 0,
+        barVal: Number(r.duration) || 0,
+        detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
+      })), profilePeriod, "sum");
       container.innerHTML = `
         <section class="card">
           <h2>Natation</h2>
@@ -1288,12 +1557,8 @@
         </section>
         <section class="card">
           <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
-          ${buildSvgChart(data.natation.slice(-12).map(r => ({
-            label: r.date.slice(5),
-            val: r.distanceM,
-            barVal: r.duration,
-            detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
-          })), " m", { scope: "nat-tab" })}
+          ${renderPeriodSelector()}
+          ${buildSvgChart(natSeries.points, " m", { scope: "nat-tab", groupedMonthly: natSeries.groupedMonthly })}
           <div class="list" style="margin-top:12px;">
             ${[...data.natation].reverse().map(r => `<div class="item"><div><strong>${r.distanceM} m</strong><div class="item-meta">${esc(r.date)} · ${r.duration} min</div></div><button class="del del-nat" data-id="${esc(r.id)}" type="button">✕</button></div>`).join("") || `<div class="empty">Aucune séance.</div>`}
           </div>
@@ -1312,12 +1577,19 @@
 
     function renderDisciplineStatsSection(histMap, exoNames) {
       if (profileDiscipline === "muscu") {
-        const exoRows = histMap.get(selectedExerciseStats) || [];
+        const allExoRows = histMap.get(selectedExerciseStats) || [];
+        const exoRows = filterByPeriod(allExoRows, profilePeriod);
         const exoMax = exoRows.length ? Math.max(...exoRows.map(r => r.weight)) : 0;
         const exo1rm = exoRows.length ? Math.max(...exoRows.map(r => r.e1rm)) : 0;
         const exoVol = exoRows.reduce((s, r) => s + r.volume, 0);
         const lastRow = exoRows[exoRows.length - 1];
         const deltaClass = lastRow?.deltaKind === "up" ? "pill-ok" : lastRow?.deltaKind === "down" ? "pill-warn" : "pill";
+        const series = prepareSeries(exoRows.map(r => ({
+          date: r.date,
+          val: r.weight,
+          barVal: r.volume,
+          detail: `${r.date} · max ${r.weight.toFixed(1)} kg · ${r.repsLabel} · Vol ${Math.round(r.volume)} kg · 1RM ~${r.e1rm.toFixed(1)} kg · ${r.deltaLabel}`
+        })), "ALL", "max");
         return `
           <div class="row-between">
             <h2 style="margin:0;">Suivi par exercice (charge utilisée)</h2>
@@ -1335,33 +1607,34 @@
           ${exoNames.length ? `
             <div class="kpis cols-4">
               <div class="kpi"><div class="kpi-label">Dernière charge</div><div class="kpi-val">${lastRow ? lastRow.weight.toFixed(1) : "0.0"} kg</div><div class="kpi-sub">${lastRow ? esc(lastRow.repsLabel) : "—"}</div></div>
-              <div class="kpi"><div class="kpi-label">Charge max</div><div class="kpi-val">${exoMax.toFixed(1)} kg</div></div>
+              <div class="kpi"><div class="kpi-label">Charge max (${profilePeriod})</div><div class="kpi-val">${exoMax.toFixed(1)} kg</div></div>
               <div class="kpi"><div class="kpi-label">1RM max (indic.)</div><div class="kpi-val">${exo1rm.toFixed(1)} kg</div></div>
-              <div class="kpi"><div class="kpi-label">Volume</div><div class="kpi-val">${Math.round(exoVol)} kg</div></div>
+              <div class="kpi"><div class="kpi-label">Volume (${profilePeriod})</div><div class="kpi-val">${Math.round(exoVol)} kg</div></div>
             </div>
-            ${buildSvgChart(exoRows.slice(-12).map(r => ({
-              label: r.date.slice(5),
-              val: r.weight,
-              barVal: r.volume,
-              detail: `${r.date} · ${r.weight.toFixed(1)} kg · ${r.repsLabel} · Vol ${Math.round(r.volume)} kg · 1RM ~${r.e1rm.toFixed(1)} kg · ${r.deltaLabel}`
-            })), " kg", { scope: "prof-muscu" })}
+            ${buildSvgChart(series.points, " kg", { scope: "prof-muscu", groupedMonthly: series.groupedMonthly })}
           ` : `<div class="empty">Termine une séance Muscu pour voir les stats.</div>`}
         `;
       }
 
       if (profileDiscipline === "cardio") {
         const modes = ["ALL", ...new Set(data.cardioSessions.map(s => s.mode).filter(Boolean))];
-        const filtered = data.cardioSessions.filter(s => cardioFilterMode === "ALL" || s.mode === cardioFilterMode);
+        const filtered = filterByPeriod(data.cardioSessions.filter(s => cardioFilterMode === "ALL" || s.mode === cardioFilterMode), profilePeriod);
         const totalKm = filtered.reduce((s, x) => s + (Number(x.distanceKm) || 0), 0);
         const totalCal = filtered.reduce((s, x) => s + (Number(x.caloriesEst) || 0), 0);
         const totalMin = filtered.reduce((s, x) => s + (Number(x.durationSec) || 0) / 60, 0);
         const metricCfg = {
-          distanceKm: { unit: " km", fn: s => Number(s.distanceKm) || 0 },
-          caloriesEst: { unit: " kcal", fn: s => Number(s.caloriesEst) || 0 },
-          speedKmh: { unit: " km/h", fn: s => Number(s.speedKmh) || 0 },
-          durationMin: { unit: " min", fn: s => Number(((Number(s.durationSec) || 0) / 60).toFixed(1)) }
+          distanceKm: { unit: " km", mode: "sum", fn: s => Number(s.distanceKm) || 0 },
+          caloriesEst: { unit: " kcal", mode: "sum", fn: s => Number(s.caloriesEst) || 0 },
+          speedKmh: { unit: " km/h", mode: "avg", fn: s => Number(s.speedKmh) || 0 },
+          durationMin: { unit: " min", mode: "sum", fn: s => Number(((Number(s.durationSec) || 0) / 60).toFixed(1)) }
         };
         const cfg = metricCfg[cardioProfileMetric] || metricCfg.distanceKm;
+        const series = prepareSeries(filtered.map(s => ({
+          date: s.date,
+          val: cfg.fn(s),
+          barVal: s.caloriesEst || 0,
+          detail: `${s.date} · ${s.mode} · ${s.distanceKm} km · ${s.speedKmh} km/h · ~${s.caloriesEst} kcal`
+        })), "ALL", cfg.mode);
         return `
           <h2>Suivi Cardio</h2>
           <div class="toolbar">
@@ -1377,29 +1650,30 @@
           </div>
           ${filtered.length ? `
             <div class="kpis cols-3">
-              <div class="kpi"><div class="kpi-label">Séances</div><div class="kpi-val">${filtered.length}</div></div>
+              <div class="kpi"><div class="kpi-label">Séances (${profilePeriod})</div><div class="kpi-val">${filtered.length}</div></div>
               <div class="kpi"><div class="kpi-label">Distance</div><div class="kpi-val">${totalKm.toFixed(1)} km</div></div>
               <div class="kpi"><div class="kpi-label">Durée / Cal</div><div class="kpi-val">${Math.round(totalMin)} min</div><div class="kpi-sub">~${totalCal} kcal</div></div>
             </div>
-            ${buildSvgChart(filtered.slice(-12).map(s => ({
-              label: s.date.slice(5),
-              val: cfg.fn(s),
-              barVal: s.caloriesEst || 0,
-              detail: `${s.date} · ${s.mode} · ${s.distanceKm} km · ${s.speedKmh} km/h · ~${s.caloriesEst} kcal`
-            })), cfg.unit, { scope: "prof-cardio" })}
-          ` : `<div class="empty">Aucune séance Cardio enregistrée.</div>`}
+            ${buildSvgChart(series.points, cfg.unit, { scope: "prof-cardio", groupedMonthly: series.groupedMonthly })}
+          ` : `<div class="empty">Aucune séance Cardio sur cette période.</div>`}
         `;
       }
 
-      const rows = data.natation;
-      const totalM = rows.reduce((s, r) => s + (Number(r.distanceM) || 0), 0);
-      const totalMin = rows.reduce((s, r) => s + (Number(r.duration) || 0), 0);
+      const rows = filterByPeriod(data.natation, profilePeriod);
+      const totalM = rows.reduce((s, r) => s + Number(r.distanceM || 0), 0);
+      const totalMin = rows.reduce((s, r) => s + Number(r.duration || 0), 0);
       const metricCfg = {
-        distanceM: { unit: " m", fn: r => Number(r.distanceM) || 0 },
-        duration: { unit: " min", fn: r => Number(r.duration) || 0 },
-        pace100: { unit: " min/100m", fn: r => (Number(r.distanceM) > 0 ? Number(((Number(r.duration) / Number(r.distanceM)) * 100).toFixed(2)) : 0) }
+        distanceM: { unit: " m", mode: "sum", fn: r => Number(r.distanceM) || 0 },
+        duration: { unit: " min", mode: "sum", fn: r => Number(r.duration) || 0 },
+        pace100: { unit: " min/100m", mode: "avg", fn: r => (Number(r.distanceM) > 0 ? Number(((Number(r.duration) / Number(r.distanceM)) * 100).toFixed(2)) : 0) }
       };
       const cfg = metricCfg[natationProfileMetric] || metricCfg.distanceM;
+      const series = prepareSeries(rows.map(r => ({
+        date: r.date,
+        val: cfg.fn(r),
+        barVal: r.duration || 0,
+        detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
+      })), "ALL", cfg.mode);
       return `
         <h2>Suivi Natation</h2>
         <div class="toolbar">
@@ -1411,22 +1685,16 @@
         </div>
         ${rows.length ? `
           <div class="kpis cols-3">
-            <div class="kpi"><div class="kpi-label">Séances</div><div class="kpi-val">${rows.length}</div></div>
+            <div class="kpi"><div class="kpi-label">Séances (${profilePeriod})</div><div class="kpi-val">${rows.length}</div></div>
             <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
             <div class="kpi"><div class="kpi-label">Temps total</div><div class="kpi-val">${totalMin.toFixed(1)} min</div></div>
           </div>
-          ${buildSvgChart(rows.slice(-12).map(r => ({
-            label: r.date.slice(5),
-            val: cfg.fn(r),
-            barVal: r.duration || 0,
-            detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
-          })), cfg.unit, { scope: "prof-nat" })}
-        ` : `<div class="empty">Aucune séance Natation enregistrée.</div>`}
+          ${buildSvgChart(series.points, cfg.unit, { scope: "prof-nat", groupedMonthly: series.groupedMonthly })}
+        ` : `<div class="empty">Aucune séance Natation sur cette période.</div>`}
       `;
     }
 
-    // Point 5 : journal unifié filtrable (Muscu + Cardio + Natation)
-    function renderUnifiedJournalSection() {
+    function buildUnifiedJournalHtml() {
       const unified = [
         ...data.muscuSessions.map(s => ({
           kind: "muscu",
@@ -1458,11 +1726,35 @@
         return item.title.toLowerCase().includes(q) || item.meta.toLowerCase().includes(q) || item.date.includes(q);
       });
 
+      return {
+        totalCount: unified.length,
+        listHtml: filtered.length ? filtered.slice(0, 30).map(item => `
+          <div class="item">
+            <div>
+              <div class="item-title"><span class="search-cat">${esc(item.badge)}</span> ${esc(item.date)} · ${esc(item.title)}</div>
+              <div class="item-meta">${esc(item.meta)}</div>
+            </div>
+          </div>
+        `).join("") : `<div class="empty">Aucune activité correspondante.</div>`
+      };
+    }
+
+    function updateUnifiedJournalDom() {
+      const box = document.getElementById("journal-list");
+      const countEl = document.getElementById("journal-count-all");
+      if (!box) return;
+      const { totalCount, listHtml } = buildUnifiedJournalHtml();
+      box.innerHTML = listHtml;
+      if (countEl) countEl.textContent = `Tout (${totalCount})`;
+    }
+
+    function renderUnifiedJournalSection() {
+      const { totalCount, listHtml } = buildUnifiedJournalHtml();
       return `
         <section class="card">
           <h2>Journal unifié</h2>
           <div class="seg-row" role="group" aria-label="Filtre journal">
-            <button type="button" class="seg-btn ${journalFilter==="all"?"active":""}" data-jfilter="all">Tout (${unified.length})</button>
+            <button type="button" class="seg-btn ${journalFilter==="all"?"active":""}" id="journal-count-all" data-jfilter="all">Tout (${totalCount})</button>
             <button type="button" class="seg-btn ${journalFilter==="muscu"?"active":""}" data-jfilter="muscu">Muscu</button>
             <button type="button" class="seg-btn ${journalFilter==="cardio"?"active":""}" data-jfilter="cardio">Cardio</button>
             <button type="button" class="seg-btn ${journalFilter==="natation"?"active":""}" data-jfilter="natation">Natation</button>
@@ -1470,16 +1762,7 @@
           <div class="toolbar">
             <input type="search" id="journal-search" value="${esc(journalSearch)}" placeholder="Filtrer par exercice, support ou date..." />
           </div>
-          <div class="list">
-            ${filtered.length ? filtered.slice(0, 25).map(item => `
-              <div class="item">
-                <div>
-                  <div class="item-title"><span class="search-cat">${esc(item.badge)}</span> ${esc(item.date)} · ${esc(item.title)}</div>
-                  <div class="item-meta">${esc(item.meta)}</div>
-                </div>
-              </div>
-            `).join("") : `<div class="empty">Aucune activité correspondante.</div>`}
-          </div>
+          <div class="list" id="journal-list">${listHtml}</div>
         </section>
       `;
     }
@@ -1487,12 +1770,18 @@
     function renderProfilView(container) {
       const p = data.profile;
       const m = computeBodyMetrics(p);
-      const logs = [...data.bodyLogs].sort((a, b) => a.date.localeCompare(b.date));
+      const logs = filterByPeriod(data.bodyLogs, profilePeriod).sort((a, b) => a.date.localeCompare(b.date));
       const histMap = getGroupedExerciseHistory();
       const exoNames = [...histMap.keys()];
       if (exoNames.length && !histMap.has(selectedExerciseStats)) selectedExerciseStats = exoNames[0];
       const metricMap = { weight: { key: "weight", unit: " kg" }, bmi: { key: "bmi", unit: "" }, fatPct: { key: "fatPct", unit: "%" }, muscleKg: { key: "muscleKg", unit: " kg" }, musclePct: { key: "musclePct", unit: "%" } };
       const curMeta = metricMap[selectedProfileMetric] || metricMap.weight;
+      const bodySeries = prepareSeries(logs.map(r => ({
+        date: r.date,
+        val: Number(r[curMeta.key] ?? 0),
+        barVal: 0,
+        detail: `${r.date} · ${Number(r[curMeta.key] ?? 0).toFixed(1)}${curMeta.unit}`
+      })), "ALL", "avg");
 
       container.innerHTML = `
         <section class="card">
@@ -1519,6 +1808,7 @@
             <div class="kpi"><div class="kpi-label">MG</div><div class="kpi-val">${m.fatPct.toFixed(1)} %</div></div>
             <div class="kpi"><div class="kpi-label">Muscle</div><div class="kpi-val">${m.muscleKg.toFixed(1)} kg</div></div>
           </div>
+          ${renderPeriodSelector()}
           <div class="toolbar">
             <select id="prof-metric" style="max-width:220px;">
               <option value="weight" ${selectedProfileMetric==="weight"?"selected":""}>Poids (kg)</option>
@@ -1528,12 +1818,7 @@
               <option value="musclePct" ${selectedProfileMetric==="musclePct"?"selected":""}>Muscle (%)</option>
             </select>
           </div>
-          ${buildSvgChart(logs.slice(-15).map(r => ({
-            label: r.date.slice(5),
-            val: Number(r[curMeta.key] ?? 0),
-            barVal: 0,
-            detail: `${r.date} · ${Number(r[curMeta.key] ?? 0).toFixed(1)}${curMeta.unit}`
-          })), curMeta.unit, { scope: "prof-body" })}
+          ${buildSvgChart(bodySeries.points, curMeta.unit, { scope: "prof-body", groupedMonthly: bodySeries.groupedMonthly })}
         </section>
 
         <section class="card">
@@ -1552,11 +1837,15 @@
         btn.onclick = () => { profileDiscipline = btn.dataset.disc; chartFocus = { scope: null, idx: -1 }; renderView(); };
       });
       container.querySelectorAll(".seg-btn[data-jfilter]").forEach(btn => {
-        btn.onclick = () => { journalFilter = btn.dataset.jfilter; renderView(); };
+        btn.onclick = () => {
+          journalFilter = btn.dataset.jfilter;
+          container.querySelectorAll(".seg-btn[data-jfilter]").forEach(b => b.classList.toggle("active", b.dataset.jfilter === journalFilter));
+          updateUnifiedJournalDom();
+        };
       });
       document.getElementById("journal-search")?.addEventListener("input", e => {
         journalSearch = e.target.value;
-        renderView();
+        updateUnifiedJournalDom();
       });
       document.getElementById("toggle-bw-est")?.addEventListener("change", e => {
         includeBwEstimate = e.target.checked;
@@ -1577,6 +1866,16 @@
       document.getElementById("stats-nat-metric")?.addEventListener("change", e => { natationProfileMetric = e.target.value; renderView(); });
     }
 
+    function bindPeriodButtons(container) {
+      container.querySelectorAll(".seg-btn[data-period]").forEach(btn => {
+        btn.onclick = () => {
+          profilePeriod = btn.dataset.period;
+          chartFocus = { scope: null, idx: -1 };
+          renderView();
+        };
+      });
+    }
+
     function bindChartInteractions(container) {
       container.querySelectorAll(".chart-dot").forEach(dot => {
         dot.onclick = () => {
@@ -1593,6 +1892,7 @@
       else if (activeTab === "cardio") renderCardioView(c);
       else if (activeTab === "natation") renderNatationView(c);
       else renderProfilView(c);
+      bindPeriodButtons(c);
       bindChartInteractions(c);
       updateBackupStatus();
     }
@@ -1618,8 +1918,10 @@
     document.getElementById("file-import").onchange = async e => {
       const file = e.target.files?.[0];
       if (!file) return;
+      if (!confirm(`Remplacer les données locales actuelles par "${file.name}" ?`)) { e.target.value = ""; return; }
       try { data = normalizeData(JSON.parse(await file.text())); saveData(); renderView(); }
       catch { alert("Fichier JSON invalide."); }
+      e.target.value = "";
     };
 
     document.getElementById("btn-reset").onclick = () => {
