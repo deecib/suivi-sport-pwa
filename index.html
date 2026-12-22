@@ -570,7 +570,9 @@
     let profilePeriod = "3M";
     let includeBwEstimate = false;
     let cardioFilterMode = "ALL";
+    let cardioStepFilter = "ALL";
     let cardioProfileMetric = "distanceKm";
+    let natationStrokeFilter = "ALL";
     let natationProfileMetric = "distanceM";
     let journalFilter = "all";
     let journalSearch = "";
@@ -800,6 +802,18 @@
       }];
     }
 
+    function matchesCardioStepFilter(session, filter) {
+      if (filter === "ALL") return true;
+      const steps = getCardioSteps(session);
+      if (filter === "MULTI") return steps.length >= 2;
+      if (filter === "SINGLE") return steps.length <= 1;
+      if (filter === "FAST_12") {
+        const maxSpeed = Math.max(Number(session.speedKmh) || 0, ...steps.map(st => Number(st.speedKmh) || 0));
+        return maxSpeed >= 12;
+      }
+      return true;
+    }
+
     function estimateCardioStepsCalories(mode, steps, fallbackDurationMin, weightKg) {
       const valid = (steps || []).filter(st => (Number(st.durationMin) || 0) > 0);
       if (!valid.length) {
@@ -842,6 +856,29 @@
       const duration = Number(list.reduce((s, b) => s + (Number(b.durationMin) || 0), 0).toFixed(1));
       const strokes = [...new Set(list.map(b => b.stroke).filter(Boolean))];
       return { distanceM, duration, strokes };
+    }
+
+    function getSwimSessionForStroke(r, strokeFilter) {
+      const blocks = getSwimBlocks(r);
+      if (strokeFilter === "ALL") {
+        return {
+          date: r.date,
+          pool: r.pool || 25,
+          distanceM: Number(r.distanceM) || 0,
+          duration: Number(r.duration) || 0,
+          strokes: r.strokes || summarizeSwimBlocks(blocks).strokes
+        };
+      }
+      const matching = blocks.filter(b => b.stroke === strokeFilter);
+      if (!matching.length) return null;
+      const sum = summarizeSwimBlocks(matching);
+      return {
+        date: r.date,
+        pool: r.pool || 25,
+        distanceM: sum.distanceM,
+        duration: sum.duration,
+        strokes: [strokeFilter]
+      };
     }
 
     function recalculateMuscuDeltas() {
@@ -1073,6 +1110,28 @@
 
     function closeSummaryModal() {
       document.getElementById("summary-modal").classList.remove("open");
+    }
+
+    function openCardioStepsModal(sessionId) {
+      const s = data.cardioSessions.find(x => x.id === sessionId);
+      if (!s) return;
+      const steps = getCardioSteps(s);
+      openSummaryModal(`
+        <h2>Étapes Cardio — ${esc(s.mode)}</h2>
+        <p class="sub">${esc(s.date)} · ${s.distanceKm} km · ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal</p>
+        <div class="list" style="margin-top:12px;">
+          ${steps.map((st, i) => `
+            <div class="item">
+              <div>
+                <strong>Étape ${i + 1}</strong>
+                <div class="item-meta">${st.speedKmh} km/h · Incl. ${st.inclinePct}%${st.resistance !== "" ? ` · R${esc(st.resistance)}` : ""}</div>
+              </div>
+              <span class="pill">${st.durationMin || 0} min · ${st.distanceKm || 0} km</span>
+            </div>
+          `).join("")}
+        </div>
+        <button class="btn btn-primary" id="close-summary" style="width:100%;margin-top:14px;" type="button">Fermer</button>
+      `);
     }
 
     function openEditMuscuModal(sessionId) {
@@ -1770,6 +1829,7 @@
                     <div class="item-meta">${esc(s.date)} · ${formatDuration(s.durationSec)} · ~${s.caloriesEst} kcal${steps.length > 1 ? ` · ${esc(formatCardioStepsSummary(steps))}` : ""}</div>
                   </div>
                   <div class="item-right">
+                    <button class="btn-ghost btn-sm btn-steps-cardio" data-id="${esc(s.id)}" type="button">Étapes (${steps.length})</button>
                     <button class="btn-ghost btn-sm btn-edit-cardio" data-id="${esc(s.id)}" type="button">Modifier</button>
                     <button class="del del-cardio" data-id="${esc(s.id)}" type="button">✕</button>
                   </div>
@@ -1785,7 +1845,7 @@
         c.style.display = c.style.display === "none" ? "block" : "none";
       });
 
-      const bindStepsHandlers = (prefix, getArr, setArr) => {
+      const bindStepsHandlers = (prefix, setArr) => {
         document.getElementById(`btn-add-step-${prefix}`)?.addEventListener("click", () => {
           const cur = readStepsFromDom(prefix);
           const last = cur[cur.length - 1] || { speedKmh: 10, inclinePct: 0, resistance: "", durationMin: 5, distanceKm: 0 };
@@ -1802,9 +1862,9 @@
         });
       };
 
-      bindStepsHandlers("setup", () => cardioSetupSteps, arr => { cardioSetupSteps = arr; });
+      bindStepsHandlers("setup", arr => { cardioSetupSteps = arr; });
       if (activeCardioSession) {
-        bindStepsHandlers("live", () => activeCardioSession.steps, arr => { activeCardioSession.steps = arr; });
+        bindStepsHandlers("live", arr => { activeCardioSession.steps = arr; });
       }
 
       document.getElementById("cardio-setup-form")?.addEventListener("submit", e => {
@@ -1854,6 +1914,9 @@
         renderView();
       });
 
+      container.querySelectorAll(".btn-steps-cardio").forEach(btn => {
+        btn.onclick = () => openCardioStepsModal(btn.dataset.id);
+      });
       container.querySelectorAll(".btn-edit-cardio").forEach(btn => {
         btn.onclick = () => openEditCardioModal(btn.dataset.id);
       });
@@ -1897,14 +1960,18 @@
     }
 
     function renderNatationView(container) {
-      const totalM = data.natation.reduce((s, r) => s + Number(r.distanceM || 0), 0);
-      const natSeries = prepareSeries(data.natation.map(r => {
-        const strokes = (r.strokes || summarizeSwimBlocks(getSwimBlocks(r)).strokes || []).join(", ");
+      const filteredSessions = data.natation
+        .map(r => ({ raw: r, view: getSwimSessionForStroke(r, natationStrokeFilter) }))
+        .filter(x => x.view !== null);
+
+      const totalM = filteredSessions.reduce((s, x) => s + Number(x.view.distanceM || 0), 0);
+      const natSeries = prepareSeries(filteredSessions.map(({ raw, view }) => {
+        const strokes = (view.strokes || []).join(", ");
         return {
-          date: r.date,
-          val: Number(r.distanceM) || 0,
-          barVal: Number(r.duration) || 0,
-          detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m${strokes ? ` · ${strokes}` : ""}`
+          date: raw.date,
+          val: Number(view.distanceM) || 0,
+          barVal: Number(view.duration) || 0,
+          detail: `${raw.date} · ${view.distanceM} m · ${view.duration} min · Bassin ${raw.pool || 25}m${strokes ? ` · ${strokes}` : ""}`
         };
       }), profilePeriod, "sum");
 
@@ -1921,17 +1988,23 @@
           </form>
         </section>
         <section class="card">
-          <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
-          ${renderPeriodSelector()}
+          <div class="row-between">
+            <div class="kpi" style="margin:0;flex:1;min-width:160px;"><div class="kpi-label">Distance (${natationStrokeFilter === "ALL" ? "toutes nages" : esc(natationStrokeFilter)})</div><div class="kpi-val">${totalM} m</div></div>
+            <select id="nat-tab-stroke" style="max-width:190px;">
+              <option value="ALL" ${natationStrokeFilter==="ALL"?"selected":""}>Toutes nages</option>
+              ${SWIM_STROKES.map(st => `<option value="${st}" ${natationStrokeFilter===st?"selected":""}>${st}</option>`).join("")}
+            </select>
+          </div>
+          <div style="margin-top:10px;">${renderPeriodSelector()}</div>
           ${buildSvgChart(natSeries.points, " m", { scope: "nat-tab", groupedMonthly: natSeries.groupedMonthly })}
           <div class="list" style="margin-top:12px;">
-            ${[...data.natation].reverse().map(r => {
+            ${filteredSessions.length ? [...filteredSessions].reverse().map(({ raw: r, view }) => {
               const blocks = getSwimBlocks(r);
               const detail = blocks.map(b => `${b.stroke} ${b.distanceM}m (${b.durationMin}m)`).join(" · ");
               return `
                 <div class="item">
                   <div>
-                    <strong>${r.distanceM} m · ${r.duration} min</strong>
+                    <strong>${view.distanceM} m · ${view.duration} min</strong>
                     <div class="item-meta">${esc(r.date)} · Bassin ${r.pool || 25}m · ${esc(detail)}</div>
                   </div>
                   <div class="item-right">
@@ -1940,10 +2013,16 @@
                   </div>
                 </div>
               `;
-            }).join("") || `<div class="empty">Aucune séance.</div>`}
+            }).join("") : `<div class="empty">Aucune séance correspondante.</div>`}
           </div>
         </section>
       `;
+
+      document.getElementById("nat-tab-stroke")?.addEventListener("change", e => {
+        natationStrokeFilter = e.target.value;
+        chartFocus = { scope: null, idx: -1 };
+        renderView();
+      });
 
       document.getElementById("btn-add-swim-block")?.addEventListener("click", () => {
         swimDraftBlocks = [...readSwimBlocksFromDom(), { stroke: "Brasse", distanceM: 200, durationMin: 6 }];
@@ -2028,7 +2107,10 @@
 
       if (profileDiscipline === "cardio") {
         const modes = ["ALL", ...new Set(data.cardioSessions.map(s => s.mode).filter(Boolean))];
-        const filtered = filterByPeriod(data.cardioSessions.filter(s => cardioFilterMode === "ALL" || s.mode === cardioFilterMode), profilePeriod);
+        const filtered = filterByPeriod(
+          data.cardioSessions.filter(s => (cardioFilterMode === "ALL" || s.mode === cardioFilterMode) && matchesCardioStepFilter(s, cardioStepFilter)),
+          profilePeriod
+        );
         const totalKm = filtered.reduce((s, x) => s + (Number(x.distanceKm) || 0), 0);
         const totalCal = filtered.reduce((s, x) => s + (Number(x.caloriesEst) || 0), 0);
         const totalMin = filtered.reduce((s, x) => s + (Number(x.durationSec) || 0) / 60, 0);
@@ -2043,15 +2125,21 @@
           date: s.date,
           val: cfg.fn(s),
           barVal: s.caloriesEst || 0,
-          detail: `${s.date} · ${s.mode} · ${s.distanceKm} km · ${s.speedKmh} km/h · ~${s.caloriesEst} kcal`
+          detail: `${s.date} · ${s.mode} · ${s.distanceKm} km · ${s.speedKmh} km/h · ~${s.caloriesEst} kcal · ${getCardioSteps(s).length} étape(s)`
         })), "ALL", cfg.mode);
         return `
           <h2>Suivi Cardio</h2>
           <div class="toolbar">
-            <select id="stats-cardio-mode" style="max-width:200px;">
+            <select id="stats-cardio-mode" style="max-width:170px;">
               ${modes.map(m => `<option value="${esc(m)}" ${m===cardioFilterMode?"selected":""}>${m === "ALL" ? "Tous supports" : esc(m)}</option>`).join("")}
             </select>
-            <select id="stats-cardio-metric" style="max-width:220px;">
+            <select id="stats-cardio-steps" style="max-width:195px;">
+              <option value="ALL" ${cardioStepFilter==="ALL"?"selected":""}>Toutes étapes</option>
+              <option value="MULTI" ${cardioStepFilter==="MULTI"?"selected":""}>Avec paliers (2+)</option>
+              <option value="SINGLE" ${cardioStepFilter==="SINGLE"?"selected":""}>Mono-étape</option>
+              <option value="FAST_12" ${cardioStepFilter==="FAST_12"?"selected":""}>Max ≥ 12 km/h</option>
+            </select>
+            <select id="stats-cardio-metric" style="max-width:195px;">
               <option value="distanceKm" ${cardioProfileMetric==="distanceKm"?"selected":""}>Distance (km)</option>
               <option value="caloriesEst" ${cardioProfileMetric==="caloriesEst"?"selected":""}>Calories (kcal)</option>
               <option value="speedKmh" ${cardioProfileMetric==="speedKmh"?"selected":""}>Vitesse (km/h)</option>
@@ -2069,33 +2157,40 @@
         `;
       }
 
-      const rows = filterByPeriod(data.natation, profilePeriod);
-      const totalM = rows.reduce((s, r) => s + Number(r.distanceM || 0), 0);
-      const totalMin = rows.reduce((s, r) => s + Number(r.duration || 0), 0);
+      const filteredSwim = filterByPeriod(data.natation, profilePeriod)
+        .map(r => ({ raw: r, view: getSwimSessionForStroke(r, natationStrokeFilter) }))
+        .filter(x => x.view !== null);
+
+      const totalM = filteredSwim.reduce((s, x) => s + Number(x.view.distanceM || 0), 0);
+      const totalMin = filteredSwim.reduce((s, x) => s + Number(x.view.duration || 0), 0);
       const metricCfg = {
-        distanceM: { unit: " m", mode: "sum", fn: r => Number(r.distanceM) || 0 },
-        duration: { unit: " min", mode: "sum", fn: r => Number(r.duration) || 0 },
-        pace100: { unit: " min/100m", mode: "avg", fn: r => (Number(r.distanceM) > 0 ? Number(((Number(r.duration) / Number(r.distanceM)) * 100).toFixed(2)) : 0) }
+        distanceM: { unit: " m", mode: "sum", fn: v => Number(v.distanceM) || 0 },
+        duration: { unit: " min", mode: "sum", fn: v => Number(v.duration) || 0 },
+        pace100: { unit: " min/100m", mode: "avg", fn: v => (Number(v.distanceM) > 0 ? Number(((Number(v.duration) / Number(v.distanceM)) * 100).toFixed(2)) : 0) }
       };
       const cfg = metricCfg[natationProfileMetric] || metricCfg.distanceM;
-      const series = prepareSeries(rows.map(r => ({
-        date: r.date,
-        val: cfg.fn(r),
-        barVal: r.duration || 0,
-        detail: `${r.date} · ${r.distanceM} m · ${r.duration} min · Bassin ${r.pool || 25}m`
+      const series = prepareSeries(filteredSwim.map(({ raw, view }) => ({
+        date: raw.date,
+        val: cfg.fn(view),
+        barVal: view.duration || 0,
+        detail: `${raw.date} · ${view.distanceM} m · ${view.duration} min · Bassin ${raw.pool || 25}m · ${(view.strokes || []).join(", ")}`
       })), "ALL", cfg.mode);
       return `
         <h2>Suivi Natation</h2>
         <div class="toolbar">
-          <select id="stats-nat-metric" style="max-width:240px;">
+          <select id="stats-nat-stroke" style="max-width:175px;">
+            <option value="ALL" ${natationStrokeFilter==="ALL"?"selected":""}>Toutes nages</option>
+            ${SWIM_STROKES.map(st => `<option value="${st}" ${natationStrokeFilter===st?"selected":""}>${st}</option>`).join("")}
+          </select>
+          <select id="stats-nat-metric" style="max-width:210px;">
             <option value="distanceM" ${natationProfileMetric==="distanceM"?"selected":""}>Distance (m)</option>
             <option value="duration" ${natationProfileMetric==="duration"?"selected":""}>Durée (min)</option>
             <option value="pace100" ${natationProfileMetric==="pace100"?"selected":""}>Allure (min/100m)</option>
           </select>
         </div>
-        ${rows.length ? `
+        ${filteredSwim.length ? `
           <div class="kpis cols-3">
-            <div class="kpi"><div class="kpi-label">Séances (${profilePeriod})</div><div class="kpi-val">${rows.length}</div></div>
+            <div class="kpi"><div class="kpi-label">Séances (${profilePeriod})</div><div class="kpi-val">${filteredSwim.length}</div></div>
             <div class="kpi"><div class="kpi-label">Distance totale</div><div class="kpi-val">${totalM} m</div></div>
             <div class="kpi"><div class="kpi-label">Temps total</div><div class="kpi-val">${totalMin.toFixed(1)} min</div></div>
           </div>
@@ -2272,8 +2367,10 @@
       };
       document.getElementById("prof-metric").onchange = e => { selectedProfileMetric = e.target.value; renderView(); };
       document.getElementById("stats-exo-select")?.addEventListener("change", e => { selectedExerciseStats = e.target.value; chartFocus = { scope: null, idx: -1 }; renderView(); });
-      document.getElementById("stats-cardio-mode")?.addEventListener("change", e => { cardioFilterMode = e.target.value; renderView(); });
+      document.getElementById("stats-cardio-mode")?.addEventListener("change", e => { cardioFilterMode = e.target.value; chartFocus = { scope: null, idx: -1 }; renderView(); });
+      document.getElementById("stats-cardio-steps")?.addEventListener("change", e => { cardioStepFilter = e.target.value; chartFocus = { scope: null, idx: -1 }; renderView(); });
       document.getElementById("stats-cardio-metric")?.addEventListener("change", e => { cardioProfileMetric = e.target.value; renderView(); });
+      document.getElementById("stats-nat-stroke")?.addEventListener("change", e => { natationStrokeFilter = e.target.value; chartFocus = { scope: null, idx: -1 }; renderView(); });
       document.getElementById("stats-nat-metric")?.addEventListener("change", e => { natationProfileMetric = e.target.value; renderView(); });
     }
 
